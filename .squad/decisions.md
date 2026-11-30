@@ -741,3 +741,14 @@ request; invalid job URL errors must not echo the original input.
 - **helix_download / download-url:** https only; hosts `helix.dot.net` and `*.blob.core.windows.net`; redirects validated per hop (max 5). Applies to CLI and stdio too.
 - **Dockerfile** runs the `hlx` CLI (stdio), not the HTTP host, so the container is unaffected by the startup guard.
 - **Snapshot export** scrubs signed URLs in the exported copy; Unix cache dirs 0700, cache.db 0600.
+
+### 2026-11-30: Preserve only validated, non-secret SAS metadata
+
+Approved by Larry Ewing. Surfaced Helix URLs keep only validated SAS fields: `sv`, `st`, `se`,
+`sr`, `sp`, `spr`, `ss`, and `srt`. The `sig` value becomes `REDACTED`; every other parameter is
+dropped, with `&REDACTED` indicating removed fields. Userinfo and fragments are stripped. Free-text
+error redaction continues to remove URL queries entirely.
+
+Snapshot export applies the same sanitizer to every absolute HTTP(S) URL with a query or fragment
+in exported cache metadata, including legacy URLs and URLs without a literal `sig=` parameter.
+The source cache remains unchanged; non-SAS query strings in exported metadata are also removed.
