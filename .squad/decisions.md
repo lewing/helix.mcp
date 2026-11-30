@@ -722,3 +722,22 @@ already the single correct AND of both signals. Live-verified against Lambert's 
 (with `incompleteDetails` populated) → now correctly exits 2; a healthy-graph equivalent with the
 same full issue coverage still exits 0. Full suite: 2600 passed / 0 failed / 9 skipped / 2609
 total, 0 warnings, `git diff --check` clean.
+
+## 13. Redact signed Helix URLs before surfacing or persisting
+
+On 2026-11-30, Larry directed: "let's not do that any more" and "you can replace them with a
+known string." Replace Helix file URL query strings with the fixed `?REDACTED` marker in caller
+results and cache metadata. Downloads may use fresh signed URLs internally only for the outbound
+request; invalid job URL errors must not echo the original input.
+
+### 2026-11-30: HTTP MCP hardening and secret-leak audit fixes
+**By:** Ripley (approved by Larry Ewing via Copilot)
+
+- **Host allowlist:** `HLX_ALLOWED_HOSTS` (comma/semicolon list) → else standard `AllowedHosts` config → else `localhost;127.0.0.1;[::1]`. Disallowed Host → **400** (ASP.NET HostFiltering).
+- **Origin allowlist:** `HLX_ALLOWED_ORIGINS` (comma/semicolon list, trailing `/` ignored, case-insensitive). Default empty. Request with an `Origin` not in the list → **403**. No Origin header → allowed.
+- **Startup guard:** if `urls`/`ASPNETCORE_URLS`/`--urls`, `ASPNETCORE_HTTP_PORTS`/`HTTPS_PORTS`, or `Kestrel:Endpoints:*:Url` include any non-loopback address (0.0.0.0, *, +, [::], IPs, hostnames) and `HLX_API_KEY` is unset → `InvalidOperationException` "Refusing to start…". With a key but no host allowlist configured → stderr warning to set `HLX_ALLOWED_HOSTS`.
+- **API key:** constant-time comparison (SHA-256 + FixedTimeEquals). Missing/invalid → 401 (unchanged).
+- **Server credentials:** `HELIX_ACCESS_TOKEN` fallback and shared AzDO credential (AZDO_TOKEN / az CLI / Azure Identity) are used only for requests authenticated via `HLX_API_KEY`. Without a key configured, clients must send their own `Authorization` header for Helix; AzDO is anonymous.
+- **helix_download / download-url:** https only; hosts `helix.dot.net` and `*.blob.core.windows.net`; redirects validated per hop (max 5). Applies to CLI and stdio too.
+- **Dockerfile** runs the `hlx` CLI (stdio), not the HTTP host, so the container is unaffected by the startup guard.
+- **Snapshot export** scrubs signed URLs in the exported copy; Unix cache dirs 0700, cache.db 0600.

@@ -58,3 +58,11 @@ Fixed silent-empty AzDO failures: derive test-run failed count from `unanalyzedT
 - File-list cache/snapshot DTOs store only sanitized links. When a live download starts from cached listing metadata, resolve the file again and use its fresh link only for the outbound request. Cached file bytes still short-circuit downloads; eval mode continues using snapshot artifacts/offline misses.
 - Invalid Helix job-ID diagnostics no longer echo caller input, preventing query/fragment/token leakage even for malformed URLs.
 - Follow-up path audit also sanitized file links returned by `FindFilesAsync` and `GetWorkItemDetailAsync`, plus `ConsoleOutputUri` in cached work-item summaries.
+
+### 2026-11-30 — HTTP MCP hardening + audit findings #1–#4
+- HTTP MCP: `McpHttpSecurity` owns Host allowlist (`HLX_ALLOWED_HOSTS` > `AllowedHosts` > localhost/127.0.0.1/[::1]; 400 on mismatch via HostFiltering), Origin allowlist (`HLX_ALLOWED_ORIGINS`, empty default; 403 when an Origin header is present and not listed), and a startup guard that throws when urls/http_ports/Kestrel endpoints include a non-loopback address and `HLX_API_KEY` is unset.
+- ApiKeyMiddleware compares SHA-256 digests with `CryptographicOperations.FixedTimeEquals` and sets a per-request HttpContext marker; `HELIX_ACCESS_TOKEN` fallback and the shared AzDO credential (`ApiKeyGatedAzdoTokenAccessor`) are used only for marked requests. Tests mark requests by running the real middleware (Mcp has no InternalsVisibleTo).
+- `DownloadFromUrlAsync` is https-only, host allowlist `helix.dot.net` + `*.blob.core.windows.net`, follows redirects manually (≤5) validating each hop. Applies to CLI too. HTTP host uses a non-redirecting `HelixUrlDownload` client.
+- Cache dirs are 0700 and cache.db 0600 on Unix (existing ones tightened best-effort; eval mode untouched). Snapshot export scrubs signed URLs in the staged copy only; cached listings are re-sanitized on read.
+- Redacted listings made every cached download re-list; restored efficiency with an in-memory (never persisted) per-client live listing memo plus refresh-once on 401/403/404/410.
+- Restore: repo NuGet.config only allows nuget.org, unreachable here; restored with a session-local `--configfile` pointing at the user's packagefeedproxy (repo config untouched).
