@@ -72,3 +72,10 @@ Archived prior session entries from each agent into existing history-archive.md 
 - **Lambert:** archived 8 sessions (pre-10-02 test/refactor work); retained 2026-10-02 lifecycle test coverage, hard-error regression cases, and green builds
 
 **No new deduplication action required.** Archive operations and history retention are append-only per Scribe charter.
+
+### 2026-11-30: Helix signed URL redaction bookkeeping
+- Logged `2026-11-30-1130-helix-url-redaction` and Ripley/Lambert orchestration outcomes.
+- Recorded Lambert's blocked targeted-test validation (NU1100 / unavailable nuget.org) without secrets; noted coordinator's successful Core build.
+- Propagated test learnings to Lambert; retained Ripley's implementation note.
+- Applied the 15,360-byte history threshold by archiving older session details from Lambert, Ripley, and Dallas; active files now remain below the threshold.
+- Left coordinator-owned `decisions.md` and session-local `identity/now.md` untouched.
