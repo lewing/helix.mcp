@@ -49,3 +49,6 @@
 - Applied must-fix myself (lewing-approved): `GCM_INTERACTIVE=never` alongside `GIT_TERMINAL_PROMPT=0`, `fill` only. Approve/reject untouched (login should still be able to prompt).
 - No cheap seam to observe GitCredentialStore's child env: it builds its own ProcessStartInfo; `IProcessRunner` (used by MacKeychainCredentialStore) takes no env. Routing git through IProcessRunner + env param would enable a test later — not worth it for one env var.
 - Kane's doc updates (README token chain, MCP config, HTTP MCP note, llms-txt auth line) verified accurate against code. Suite 2908/9/0. APPROVE.
+
+### 2026-12-02 — Team update (Scribe): log/issue text SAS `sig` redaction awaiting review
+- Ripley added `SasSignatureRedactor` (targeted `sig`-only) at the service/output layer for all returned log/issue text; search runs on redacted text, parsers on raw; caches/snapshots/downloads/base64 stay byte-for-byte. Lambert's `MonitorLogSignatureRedactionTests` (49 cases) pins that boundary and says moving redaction below the service/tool layer needs an explicit decision. Full suite 3,030 passed / 9 skipped. Also pending: the 2026-12-02 Helix security hardening remediation (no-auto-redirect `HelixUrlDownload` client, SAS `sp` filtering, Unix snapshot modes). Both are uncommitted and marked "pending team review" in decisions.md.
