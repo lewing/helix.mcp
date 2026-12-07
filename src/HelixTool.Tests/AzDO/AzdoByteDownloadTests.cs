@@ -234,7 +234,7 @@ public sealed partial class AzdoByteDownloadTests : IDisposable
         => Assert.Throws<ArgumentException>(() => AzdoDownloadPaths.NormalizeMember(path));
 
     [Fact]
-    public async Task NativeProvider_NormalizesLeadingSlashWithoutForwardingAuthToArtifactHost()
+    public async Task NativeProvider_NormalizesLeadingSlashWithoutForwardingAuthToBlobHost()
     {
         Uri? requested = null;
         var handler = new DelegateHandler(request =>
@@ -248,9 +248,129 @@ public sealed partial class AzdoByteDownloadTests : IDisposable
         accessor.GetAccessTokenAsync(Arg.Any<CancellationToken>()).Returns(new AzdoCredential("secret", "Bearer", "test"));
         var provider = new AzdoApiClient(http, accessor);
         await using var stream = await provider.OpenArtifactAsync("org", "project", 42,
-            _artifact with { Resource = _artifact.Resource! with { DownloadUrl = "https://artifacts.visualstudio.com/_apis/artifact/opaque/content?format=zip&api-version=7.2-preview.1" } }, "Release/Build.binlog");
+            _artifact with { Resource = _artifact.Resource! with { DownloadUrl = "https://account.blob.core.windows.net/content?format=zip&sig=opaque" } }, "Release/Build.binlog");
         Assert.Contains("format=file", requested!.Query);
         Assert.Equal("/Release/Build.binlog", System.Web.HttpUtility.ParseQueryString(requested.Query)["subPath"]);
+    }
+
+    [Theory]
+    [InlineData("artprodcus3.artifacts.visualstudio.com", "Bearer")]
+    [InlineData("ARTPRODCUS3.ARTIFACTS.VISUALSTUDIO.COM", "Basic")]
+    [InlineData("artifacts.visualstudio.com", "Bearer")]
+    public async Task NativeProvider_AuthenticatesArtifactService(string host, string scheme)
+    {
+        using var http = new HttpClient(new DelegateHandler(request =>
+        {
+            Assert.Equal(scheme, request.Headers.Authorization?.Scheme);
+            Assert.Equal("wire-token", request.Headers.Authorization?.Parameter);
+            Assert.Equal("/diagnostic.txt", System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query)["subPath"]);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) };
+        }));
+        var accessor = Substitute.For<IAzdoTokenAccessor>();
+        accessor.GetAccessTokenAsync(Arg.Any<CancellationToken>()).Returns(new AzdoCredential("wire-token", scheme, "test"));
+        var provider = new AzdoApiClient(http, accessor);
+        var artifact = _artifact with { Resource = new() { Type = "PipelineArtifact", DownloadUrl = $"https://{host}/_apis/artifact/opaque/content?format=zip" } };
+
+        await using var stream = await provider.OpenArtifactAsync("org", "project", 42, artifact, "diagnostic.txt");
+        using var body = new MemoryStream();
+        await stream.Content.CopyToAsync(body);
+        Assert.Equal(new byte[] { 1, 2, 3 }, body.ToArray());
+    }
+
+    [Theory]
+    [InlineData("Container")]
+    [InlineData("PipelineArtifact")]
+    public async Task NativeProvider_ReevaluatesAuthenticationOnEveryRedirect(string type)
+    {
+        var urls = new[]
+        {
+            "https://dev.azure.com/org/project/_apis/build/builds/42/artifacts?artifactName=logs",
+            "https://artprodcus3.artifacts.visualstudio.com/_apis/artifact/opaque/content",
+            "https://account.blob.core.windows.net/container/report?sig=opaque",
+            "https://org.visualstudio.com/project/_apis/resources/report"
+        };
+        var step = 0;
+        using var http = new HttpClient(new DelegateHandler(request =>
+        {
+            Assert.Equal(urls[step], request.RequestUri!.AbsoluteUri);
+            if (step == 2)
+                Assert.Null(request.Headers.Authorization);
+            else
+            {
+                Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+                Assert.Equal("wire-token", request.Headers.Authorization?.Parameter);
+            }
+            var response = new HttpResponseMessage(step < 3 ? HttpStatusCode.Found : HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([4, 5, 6])
+            };
+            if (step < 3) response.Headers.Location = new Uri(urls[step + 1]);
+            step++;
+            return response;
+        }));
+        var accessor = Substitute.For<IAzdoTokenAccessor>();
+        accessor.GetAccessTokenAsync(Arg.Any<CancellationToken>()).Returns(new AzdoCredential("wire-token", "Bearer", "test"));
+        var provider = new AzdoApiClient(http, accessor);
+        var artifact = _artifact with { Resource = new() { Type = type, DownloadUrl = urls[0] } };
+
+        await using var stream = await provider.OpenArtifactAsync("org", "project", 42, artifact);
+        using var body = new MemoryStream();
+        await stream.Content.CopyToAsync(body);
+        Assert.Equal(new byte[] { 4, 5, 6 }, body.ToArray());
+        Assert.Equal(4, step);
+        await accessor.Received(3).GetAccessTokenAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("https://account.blob.core.windows.net/content?sig=opaque")]
+    [InlineData("https://account.vsblob.dev.azure.com/content?sig=opaque")]
+    [InlineData("https://otherorg.visualstudio.com/content")]
+    [InlineData("https://artprodcus3.artifacts.visualstudio.com.other.visualstudio.com/content")]
+    public async Task NativeProvider_DoesNotAuthenticateNonServiceHosts(string url)
+    {
+        var requests = 0;
+        using var http = new HttpClient(new DelegateHandler(request =>
+        {
+            requests++;
+            Assert.Null(request.Headers.Authorization);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1]) };
+        }));
+        var accessor = Substitute.For<IAzdoTokenAccessor>();
+        accessor.GetAccessTokenAsync(Arg.Any<CancellationToken>()).Returns(new AzdoCredential("wire-token", "Bearer", "test"));
+        var provider = new AzdoApiClient(http, accessor);
+        var artifact = _artifact with { Resource = new() { Type = "PipelineArtifact", DownloadUrl = url } };
+
+        await using var stream = await provider.OpenArtifactAsync("org", "project", 42, artifact);
+        Assert.Equal(1, requests);
+        await accessor.DidNotReceive().GetAccessTokenAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("https://artprodcus3.artifacts.visualstudio.com.evil.example/content")]
+    [InlineData("https://evil.example/content")]
+    [InlineData("http://artprodcus3.artifacts.visualstudio.com/content")]
+    [InlineData("https://artprodcus3.artifacts.visualstudio.com:444/content")]
+    [InlineData("https://user@artprodcus3.artifacts.visualstudio.com/content")]
+    [InlineData("https://dev.azure.com/otherorg/project/content")]
+    [InlineData("https://dev.azure.com/org-lookalike/project/content")]
+    public async Task NativeProvider_RejectsUnsafeRedirectBeforeSendingCredentials(string target)
+    {
+        var requests = 0;
+        using var http = new HttpClient(new DelegateHandler(request =>
+        {
+            requests++;
+            Assert.Equal("dev.azure.com", request.RequestUri!.Host);
+            Assert.Equal("wire-token", request.Headers.Authorization?.Parameter);
+            return new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri(target) } };
+        }));
+        var accessor = Substitute.For<IAzdoTokenAccessor>();
+        accessor.GetAccessTokenAsync(Arg.Any<CancellationToken>()).Returns(new AzdoCredential("wire-token", "Bearer", "test"));
+        var provider = new AzdoApiClient(http, accessor);
+        var artifact = _artifact with { Resource = new() { Type = "Container", DownloadUrl = "https://dev.azure.com/org/project/content" } };
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => provider.OpenArtifactAsync("org", "project", 42, artifact));
+        Assert.Equal(1, requests);
+        await accessor.Received(1).GetAccessTokenAsync(Arg.Any<CancellationToken>());
     }
 
     private static byte[] Zip(params (string Path, string Content)[] files)

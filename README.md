@@ -61,6 +61,12 @@ only matched decoded files and a covering catalog. Without member selectors, the
 requested original archive/binary is preserved. `**/Build.binlog` also matches root
 members; `*/Build.binlog` requires a directory.
 
+Artifact downloads authenticate HTTPS requests to the expected AzDO organization
+and Azure's `artifacts.visualstudio.com` service (including regional subdomains).
+Redirects are checked at every hop; signed blob-storage requests never receive
+AzDO credentials. An authenticated metadata request alone does not prove that
+artifact access is authorized.
+
 Explicit selectors are not restricted to failed Logs or a content classification.
 There is no inferred 50/512 MiB per-object ceiling. Optional caller planning bounds
 can be waived with `--allow-large`; physical storage, authentication, unsafe paths,
