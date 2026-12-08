@@ -80,8 +80,12 @@ public sealed partial class AzdoApiClient
             if (uri.Host.Equals(origin.Host, StringComparison.OrdinalIgnoreCase) &&
                 !uri.AbsolutePath.StartsWith(origin.AbsolutePath, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Artifact download changed the expected Azure organization.");
-            if (uri.Scheme == origin.Scheme && uri.Host.Equals(origin.Host, StringComparison.OrdinalIgnoreCase) ||
-                uri.Host.Equals($"{org}.visualstudio.com", StringComparison.OrdinalIgnoreCase))
+            // Artifact-service endpoints require AzDO auth; signed storage URLs do not.
+            // Reevaluate each hop rather than forwarding credentials across redirects.
+            if (uri.Host.Equals(origin.Host, StringComparison.OrdinalIgnoreCase) ||
+                uri.Host.Equals($"{org}.visualstudio.com", StringComparison.OrdinalIgnoreCase) ||
+                uri.IdnHost.Equals("artifacts.visualstudio.com", StringComparison.OrdinalIgnoreCase) ||
+                uri.IdnHost.EndsWith(".artifacts.visualstudio.com", StringComparison.OrdinalIgnoreCase))
                 await ApplyAuthAsync(request, ct);
             var response = await SendAsync(request, operation, resource, ct);
             try
