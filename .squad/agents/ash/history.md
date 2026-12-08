@@ -183,3 +183,6 @@ Completed background research into public dotnet queue-monitor adoption and comp
 **No verified current-code regressions:** late findings for failed AzDO counts/auth redirects/empty result caching are the sessions that produced v0.10.3/#150, not fresh failures after the fix. No post-#153/#156 regression was verified against current code.
 
 **Decision artifact:** Filed `.squad/decisions/inbox/ash-hlx-usage-audit.md`. Full report written to session artifact `/Users/lewing/.copilot/session-state/1b1a6aa5-b654-4dc2-9570-aff958b3d0d2/files/hlx-audit/hlx-usage-audit.md`.
+
+### 2026-12-02 — Team update (Scribe): monitor `Console:` SAS leak closed
+- Trigger was a real session transcript: `azdo_search_log` returned a monitor `Console:` container SAS. Returned log/issue text now has `sig=REDACTED`, and `helix_ci_guide` `MonitorGuidance` tells agents to use `helix_logs(jobId, workItem)`/`suggestedFetches`, never the console URL. Candidate gap for future audits: test-result payloads (`azdo_test_results`, `helix_parse_uploaded_trx`) are not redacted yet.

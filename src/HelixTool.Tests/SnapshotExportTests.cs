@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using HelixTool.Core.Cache;
 using Microsoft.Data.Sqlite;
 using Microsoft.Win32.SafeHandles;
@@ -1200,6 +1201,182 @@ public class SnapshotExporterTests : IDisposable
 
         var validation = await SnapshotValidator.ValidateAsync(destination);
         Assert.True(validation.IsValid, string.Join(Environment.NewLine, validation.Errors));
+    }
+
+    [Fact]
+    public async Task Export_RedactsLegacySignedUrlsWithoutTouchingSource()
+    {
+        const string signed = "https://helixre1.blob.core.windows.net/results/w/console.log?sv=2026-01-01&sig=LEGACY-SAS";
+        var workspace = Workspace("legacy-signed-urls");
+        var source = SnapshotTestHelper.CreateSource(workspace);
+        using (var connection = SnapshotTestHelper.OpenConnection(source.DatabasePath))
+        {
+            SnapshotTestHelper.InsertMetadata(connection, "job:j1:wi:w:files",
+                $$"""[{"Name":"console.log","Link":"{{signed}}"}]""", "j1");
+            SnapshotTestHelper.InsertMetadata(connection, "job:j1:other",
+                $$"""{"url":"{{signed.Replace("&", "\\u0026")}}"}""", "j1");
+        }
+        var destination = Path.Combine(workspace, "snapshot");
+
+        await SnapshotTestHelper.ExportAndAssertAtomicPublicationAsync(source, destination);
+
+        string ReadAll(string databasePath)
+        {
+            using var connection = SnapshotTestHelper.OpenConnection(databasePath, SqliteOpenMode.ReadOnly);
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT group_concat(json_value, char(10)) FROM cache_metadata WHERE job_id = 'j1';";
+            return (string)command.ExecuteScalar()!;
+        }
+
+        var exported = ReadAll(Path.Combine(destination, "cache.db"));
+        Assert.DoesNotContain("LEGACY-SAS", exported, StringComparison.Ordinal);
+        Assert.Equal(2, exported.Split("console.log?sv=2026-01-01\\u0026sig=REDACTED").Length - 1);
+        Assert.Contains("LEGACY-SAS", ReadAll(source.DatabasePath), StringComparison.Ordinal);
+        Assert.True((await SnapshotValidator.ValidateAsync(destination)).IsValid);
+    }
+
+    [Theory]
+    [InlineData("https://example.blob.core.windows.net/c/a.log?token=SECRET", "https://example.blob.core.windows.net/c/a.log?REDACTED")]
+    [InlineData("https://example.blob.core.windows.net/c/a.log?sv=2026-01-01&%73ig=SECRET", "https://example.blob.core.windows.net/c/a.log?sv=2026-01-01&sig=REDACTED")]
+    [InlineData("https://example.blob.core.windows.net/c/a.log?sv=2026-01-01&SIG=SECRET&skoid=SECRET", "https://example.blob.core.windows.net/c/a.log?sv=2026-01-01&REDACTED")]
+    [InlineData("https://example.blob.core.windows.net/c/a.log?sv=2026-01-01&x=a\\b&token=SECRET", "https://example.blob.core.windows.net/c/a.log?sv=2026-01-01&REDACTED")]
+    public async Task Export_RedactsEveryNonAllowlistedQueryParameterInMetadata(string url, string expected)
+    {
+        var workspace = Workspace("unsafe-query-" + Guid.NewGuid().ToString("N"));
+        var source = SnapshotTestHelper.CreateSource(workspace);
+        using (var connection = SnapshotTestHelper.OpenConnection(source.DatabasePath))
+        {
+            SnapshotTestHelper.InsertMetadata(connection, "job:j1:other",
+                JsonSerializer.Serialize(new { url, note = $"see <a href=\"{url}\">log</a>" }), "j1");
+        }
+        var destination = Path.Combine(workspace, "snapshot");
+
+        await SnapshotTestHelper.ExportAndAssertAtomicPublicationAsync(source, destination);
+
+        using var exportedConnection = SnapshotTestHelper.OpenConnection(Path.Combine(destination, "cache.db"), SqliteOpenMode.ReadOnly);
+        using var command = exportedConnection.CreateCommand();
+        command.CommandText = "SELECT json_value FROM cache_metadata WHERE cache_key = 'job:j1:other';";
+        var exported = (string)command.ExecuteScalar()!;
+        Assert.DoesNotContain("SECRET", exported, StringComparison.Ordinal);
+        using var document = JsonDocument.Parse(exported);
+        Assert.Equal(expected, document.RootElement.GetProperty("url").GetString());
+        Assert.Equal($"see <a href=\"{expected}\">log</a>", document.RootElement.GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public async Task Export_RedactsUrlsAcrossBoundaryCharactersAndPreservesJsonTextAndSource()
+    {
+        const string apostropheSecret = "APOSTROPHE-SIGNATURE";
+        const string escapedApostropheSecret = "ESCAPED-APOSTROPHE-SIGNATURE";
+        const string angleSecret = "ANGLE-SIGNATURE";
+        const string fallbackSecret = "MALFORMED-LISTING-SIGNATURE";
+        const string escapedBoundarySecret = "ESCAPED-BOUNDARY-SIGNATURE";
+        const string escapedSpaceBoundarySecret = "ESCAPED-SPACE-BOUNDARY-SIGNATURE";
+
+        var workspace = Workspace("url-boundary-redaction");
+        var source = SnapshotTestHelper.CreateSource(workspace);
+        using (var connection = SnapshotTestHelper.OpenConnection(source.DatabasePath))
+        {
+            SnapshotTestHelper.InsertMetadata(
+                connection,
+                "job:j1:files",
+                $$"""[{"Name":"raw","Link":"https://example.blob.core.windows.net/c/raw'o.log?sig={{apostropheSecret}}"}]""",
+                "j1");
+            SnapshotTestHelper.InsertMetadata(
+                connection,
+                "job:j1:other:escaped",
+                $$"""{"url":"https://example.blob.core.windows.net/c/escaped\u0027.log?sig={{escapedApostropheSecret}}","note":"text after URL stays intact"}""",
+                "j1");
+            SnapshotTestHelper.InsertMetadata(
+                connection,
+                "job:j1:other:angle",
+                $$"""{"url":"https://example.blob.core.windows.net/c/<angle>.log?sig={{angleSecret}}","note":"after angle URL"}""",
+                "j1");
+            SnapshotTestHelper.InsertMetadata(
+                connection,
+                "job:j1:malformed:files",
+                $$"""[{"Link":"https://example.blob.core.windows.net/c/<broken?sig={{fallbackSecret}}","note":"fallback"}""",
+                "j1");
+            SnapshotTestHelper.InsertMetadata(
+                connection,
+                "job:j1:other:escaped-boundary",
+                $$"""{"url":"https://example.blob.core.windows.net/c/path\u0027?sig={{escapedBoundarySecret}}","note":"text after escaped boundary stays intact"}""",
+                "j1");
+            SnapshotTestHelper.InsertMetadata(
+                connection,
+                "job:j1:other:escaped-space-boundary",
+                $$"""{"url":"https://example.blob.core.windows.net/c/path\u0020?sig={{escapedSpaceBoundarySecret}}\u0020after URL stays intact"}""",
+                "j1");
+        }
+
+        var destination = Path.Combine(workspace, "snapshot");
+        await SnapshotTestHelper.ExportAndAssertAtomicPublicationAsync(source, destination);
+
+        using var exportedConnection = SnapshotTestHelper.OpenConnection(
+            Path.Combine(destination, "cache.db"),
+            SqliteOpenMode.ReadOnly);
+        using var command = exportedConnection.CreateCommand();
+        command.CommandText = "SELECT cache_key, json_value FROM cache_metadata WHERE job_id = 'j1';";
+        using var reader = command.ExecuteReader();
+        var exportedValues = new Dictionary<string, string>(StringComparer.Ordinal);
+        while (reader.Read())
+            exportedValues.Add(reader.GetString(0), reader.GetString(1));
+
+        var exportedJson = string.Join('\n', exportedValues.Values);
+        Assert.DoesNotContain(apostropheSecret, exportedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(escapedApostropheSecret, exportedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(angleSecret, exportedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(fallbackSecret, exportedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(escapedBoundarySecret, exportedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(escapedSpaceBoundarySecret, exportedJson, StringComparison.Ordinal);
+
+        using var escapedDocument = JsonDocument.Parse(exportedValues["job:j1:other:escaped"]);
+        Assert.Equal("text after URL stays intact", escapedDocument.RootElement.GetProperty("note").GetString());
+        using var angleDocument = JsonDocument.Parse(exportedValues["job:j1:other:angle"]);
+        Assert.Equal("after angle URL", angleDocument.RootElement.GetProperty("note").GetString());
+        using var boundaryDocument = JsonDocument.Parse(exportedValues["job:j1:other:escaped-boundary"]);
+        Assert.Equal("text after escaped boundary stays intact", boundaryDocument.RootElement.GetProperty("note").GetString());
+        using var escapedSpaceDocument = JsonDocument.Parse(exportedValues["job:j1:other:escaped-space-boundary"]);
+        Assert.Contains("after URL stays intact", escapedSpaceDocument.RootElement.GetProperty("url").GetString(), StringComparison.Ordinal);
+        Assert.Contains("fallback", exportedValues["job:j1:malformed:files"], StringComparison.Ordinal);
+
+        using var sourceConnection = SnapshotTestHelper.OpenConnection(source.DatabasePath, SqliteOpenMode.ReadOnly);
+        using var sourceCommand = sourceConnection.CreateCommand();
+        sourceCommand.CommandText = "SELECT group_concat(json_value, char(10)) FROM cache_metadata WHERE job_id = 'j1';";
+        var sourceJson = (string)sourceCommand.ExecuteScalar()!;
+        Assert.Contains(apostropheSecret, sourceJson, StringComparison.Ordinal);
+        Assert.Contains(escapedApostropheSecret, sourceJson, StringComparison.Ordinal);
+        Assert.Contains(escapedSpaceBoundarySecret, sourceJson, StringComparison.Ordinal);
+        Assert.True((await SnapshotValidator.ValidateAsync(destination)).IsValid);
+    }
+
+    [Fact]
+    public async Task Export_CreatesPrivateUnixDirectoriesAndFiles()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var workspace = Workspace("private-snapshot-permissions");
+        var source = SnapshotTestHelper.CreateSource(workspace, artifactRows: 1);
+        var destination = Path.Combine(workspace, "snapshot");
+        await SnapshotTestHelper.ExportAndAssertAtomicPublicationAsync(source, destination);
+
+        var directoryMode =
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        var fileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        Assert.Equal(directoryMode, File.GetUnixFileMode(destination));
+        Assert.Equal(directoryMode, File.GetUnixFileMode(Path.Combine(destination, "artifacts")));
+        Assert.Equal(fileMode, File.GetUnixFileMode(Path.Combine(destination, "cache.db")));
+        var artifact = Assert.Single(source.Artifacts);
+        Assert.Equal(
+            fileMode,
+            File.GetUnixFileMode(Path.Combine(destination, "artifacts", artifact.RelativePath)));
+        Assert.Equal(
+            directoryMode,
+            File.GetUnixFileMode(Path.Combine(
+                destination,
+                "artifacts",
+                Path.GetDirectoryName(artifact.RelativePath)!)));
     }
 
     [Fact]

@@ -181,6 +181,8 @@ public static class SnapshotExporter
             progress?.Invoke("Backing up cache.db...");
             using var stagedDatabase = OpenMemoryConnection();
             BackupDatabase(sourceConnection, stagedDatabase, ct);
+            progress?.Invoke("Redacting signed URLs from exported metadata...");
+            ScrubSignedUrls(stagedDatabase, ct);
             var serializedDatabase = SerializeDatabase(stagedDatabase);
             await WriteDatabaseAsync(
                 temporaryDirectory,
@@ -657,6 +659,58 @@ public static class SnapshotExporter
         if (!string.Equals(journalMode, "memory", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException(
                 $"In-memory snapshot database reported unexpected journaling mode '{journalMode}'.");
+    }
+
+    /// <summary>
+    /// Redacts signed URL query strings from the staged copy's metadata. Legacy entries written
+    /// before Helix link redaction may contain SAS tokens; the source cache is never modified
+    /// (downloads resolve fresh signed links on demand).
+    /// </summary>
+    private static void ScrubSignedUrls(SqliteConnection stagedConnection, CancellationToken ct)
+    {
+        var updates = new List<(string Key, string Value)>();
+        using (var select = stagedConnection.CreateCommand())
+        {
+            select.CommandText = "SELECT cache_key, json_value FROM cache_metadata;";
+            using var reader = select.ExecuteReader();
+            while (reader.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                var key = reader.GetString(0);
+                var decoded = SqliteCacheStore.DecodeMetadataValue(reader.GetString(1));
+                if (decoded is null)
+                    continue;
+                var scrubbed = CacheMetadataRedaction.Scrub(key, decoded);
+                if (!string.Equals(scrubbed, decoded, StringComparison.Ordinal))
+                    updates.Add((key, SqliteCacheStore.EncodeMetadataValue(scrubbed)));
+            }
+        }
+
+        if (updates.Count == 0)
+            return;
+
+        using (var transaction = stagedConnection.BeginTransaction())
+        {
+            using var update = stagedConnection.CreateCommand();
+            update.Transaction = transaction;
+            update.CommandText = "UPDATE cache_metadata SET json_value = @value WHERE cache_key = @key;";
+            var valueParameter = update.Parameters.Add("@value", SqliteType.Text);
+            var keyParameter = update.Parameters.Add("@key", SqliteType.Text);
+            foreach (var (key, value) in updates)
+            {
+                ct.ThrowIfCancellationRequested();
+                valueParameter.Value = value;
+                keyParameter.Value = key;
+                update.ExecuteNonQuery();
+            }
+
+            transaction.Commit();
+        }
+
+        // Rebuild so no stale page content from the replaced values survives in the export.
+        using var vacuum = stagedConnection.CreateCommand();
+        vacuum.CommandText = "VACUUM;";
+        vacuum.ExecuteNonQuery();
     }
 
     private static IReadOnlyList<ArtifactReference> ReadArtifactReferences(

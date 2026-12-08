@@ -87,6 +87,22 @@ public class ApiKeyMiddlewareTests : IDisposable
         Assert.Equal(System.Net.HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("test-secret-key-extra")]
+    [InlineData("test-secret-ke")]
+    public async Task ApiKeyPrefixOrExtension_Returns401(string provided)
+    {
+        using var host = await CreateHost("test-secret-key");
+        var client = host.GetTestClient();
+
+        var request = new HttpRequestMessage(HttpMethod.Get, "/");
+        request.Headers.Add(ApiKeyMiddleware.HeaderName, provided);
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
     [Fact]
     public async Task EmptyApiKeyHeader_Returns401()
     {

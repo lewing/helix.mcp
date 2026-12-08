@@ -39,6 +39,39 @@ public class SqliteCacheStoreTests : IDisposable
     // --- Metadata ---
 
     [Fact]
+    public void Constructor_OnUnix_CreatesOwnerOnlyDirectoriesAndDatabase()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        const UnixFileMode groupOrOther =
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+        var root = _opts.GetEffectiveCacheRoot();
+        Assert.Equal((UnixFileMode)0, File.GetUnixFileMode(root) & groupOrOther);
+        Assert.Equal((UnixFileMode)0, File.GetUnixFileMode(Path.Combine(root, "artifacts")) & groupOrOther);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(root, "cache.db")));
+
+        // Pre-existing caches created with default permissions are tightened on open.
+        var legacyOptions = new CacheOptions { CacheRoot = Path.Combine(_tempDir, "legacy") };
+        var legacyRoot = legacyOptions.GetEffectiveCacheRoot();
+        Directory.CreateDirectory(Path.Combine(legacyRoot, "artifacts"));
+        File.SetUnixFileMode(legacyRoot, (UnixFileMode)0b111_101_101);
+        File.SetUnixFileMode(Path.Combine(legacyRoot, "artifacts"), (UnixFileMode)0b111_101_101);
+        using (new SqliteCacheStore(legacyOptions))
+        {
+        }
+        File.SetUnixFileMode(Path.Combine(legacyRoot, "cache.db"), (UnixFileMode)0b110_100_100);
+        using (new SqliteCacheStore(legacyOptions))
+        {
+        }
+
+        Assert.Equal((UnixFileMode)0b111_000_000, File.GetUnixFileMode(legacyRoot));
+        Assert.Equal((UnixFileMode)0b111_000_000, File.GetUnixFileMode(Path.Combine(legacyRoot, "artifacts")));
+        Assert.Equal((UnixFileMode)0b110_000_000, File.GetUnixFileMode(Path.Combine(legacyRoot, "cache.db")));
+    }
+
+    [Fact]
     public async Task Metadata_SetThenGet_ReturnsStoredValue()
     {
         const string key = "job:abc123:details";

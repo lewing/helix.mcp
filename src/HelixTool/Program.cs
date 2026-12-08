@@ -34,6 +34,7 @@ services.AddHttpClient("HelixDownload", c =>
     c.Timeout = TimeSpan.FromMinutes(5);
     HelixToolUserAgent.Apply(c);
 });
+Commands.ConfigureUrlDownloadClient(services);
 services.AddHttpClient("AzDO", c =>
 {
     c.Timeout = TimeSpan.FromMinutes(5);
@@ -89,7 +90,7 @@ services.AddSingleton<IHelixApiClient>(sp =>
 services.AddSingleton<HelixService>(sp =>
     new HelixService(
         sp.GetRequiredService<IHelixApiClient>(),
-        sp.GetRequiredService<IHttpClientFactory>().CreateClient("HelixDownload")));
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("HelixUrlDownload")));
 services.AddSingleton(sp => new Lazy<HelixService>(() => sp.GetRequiredService<HelixService>()));
 
 // AzDO services — same decorator pattern as Helix
@@ -1082,6 +1083,7 @@ Available as `failureCategory` in JSON and MCP output.
             c.Timeout = TimeSpan.FromMinutes(5);
             HelixToolUserAgent.Apply(c);
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        ConfigureUrlDownloadClient(services);
         services.AddSingleton<ICredentialStore>(_ => FallbackCredentialStore.CreateDefault());
         services.AddSingleton<IHelixTokenAccessor>(sp =>
             new ChainedHelixTokenAccessor(sp.GetRequiredService<ICredentialStore>()));
@@ -1127,7 +1129,7 @@ Available as `failureCategory` in JSON and MCP output.
         services.AddSingleton<HelixService>(sp =>
             new HelixService(
                 sp.GetRequiredService<IHelixApiClient>(),
-                sp.GetRequiredService<IHttpClientFactory>().CreateClient("HelixDownload")));
+                sp.GetRequiredService<IHttpClientFactory>().CreateClient("HelixUrlDownload")));
 
         // AzDO services — same decorator pattern as Helix
         services.AddSingleton<IAzdoTokenAccessor, AzCliAzdoTokenAccessor>();
@@ -1159,6 +1161,16 @@ Available as `failureCategory` in JSON and MCP output.
         services.AddSingleton<HelixTool.Core.Delivery.IEvidenceDeliveryStore>(sp =>
             new HelixTool.Core.Delivery.FileEvidenceDeliveryStore(sp.GetRequiredService<CacheOptions>()));
         services.AddSingleton<AzdoDownloadService>();
+    }
+
+    /// <summary>Registers the redirect-disabled client used only for caller-supplied direct URLs.</summary>
+    public static void ConfigureUrlDownloadClient(IServiceCollection services)
+    {
+        services.AddHttpClient("HelixUrlDownload", client =>
+        {
+            client.Timeout = TimeSpan.FromMinutes(5);
+            HelixToolUserAgent.Apply(client);
+        }).ConfigurePrimaryHttpMessageHandler(HelixUrlDownloadHandler.Create);
     }
 
     /// <summary>Clear all cached data across ALL auth contexts.</summary>

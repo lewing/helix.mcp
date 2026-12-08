@@ -31,7 +31,7 @@ public sealed class HlxEvidenceMcpTools
 
     [McpServerTool(Name = "hlx_read_evidence", Title = "Read hlx Evidence Reference", ReadOnly = true, Idempotent = true, UseStructuredContent = true,
                    OutputSchemaType = typeof(MinimalObjectSchema)),
-     Description("Read an hlx-owned evidence reference in bounded text or explicitly requested base64 chunks. Continue with next; full payloads remain available through file delivery. Access is scoped to the originating credential/cache partition; this is not an arbitrary filesystem reader.")]
+     Description("Read an hlx-owned evidence reference in bounded text or explicitly requested base64 chunks. Continue with next; full payloads remain available through file delivery. Text chunks have SAS signatures (sig=) redacted; base64 is byte-for-byte. Access is scoped to the originating credential/cache partition; this is not an arbitrary filesystem reader.")]
     public async Task<EvidenceReadResult> ReadEvidence(
         [Description("Opaque evidence reference id returned by another tool's 'delivery' field")] string evidenceId,
         [Description("Starting byte offset. Default: 0")] long offsetBytes = 0,

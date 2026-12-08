@@ -184,6 +184,114 @@ public sealed class HelixUploadedFileDownloadTests
     }
 
     [Fact]
+    public async Task FileListingCache_RedactsSignedQueryButDownloadUsesFreshSignedLink()
+    {
+        const string signedUrl = "https://results.blob.core.windows.net/job/Regression_o_3/1/testResults.xml?sv=2026-01-01&sig=SECRET-SAS-SIGNATURE";
+        using var handler = new FileHandler { Link = signedUrl };
+        using var http = new HttpClient(handler);
+        var metadata = new Dictionary<string, string>();
+        var artifacts = new Dictionary<string, byte[]>();
+        string? cachedFileMetadata = null;
+        var cache = Substitute.For<ICacheStore>();
+        cache.IsJobCompletedAsync(JobId, Arg.Any<CancellationToken>()).Returns(true);
+        cache.GetMetadataAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => metadata.GetValueOrDefault(call.Arg<string>()));
+        cache.SetMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var json = call.ArgAt<string>(1);
+                metadata[call.ArgAt<string>(0)] = json;
+                cachedFileMetadata = json;
+                return Task.CompletedTask;
+            });
+        cache.GetArtifactAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => artifacts.TryGetValue(call.Arg<string>(), out var bytes) ? new MemoryStream(bytes) : null);
+        cache.SetArtifactAsync(Arg.Any<string>(), Arg.Any<Stream>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                using var copy = new MemoryStream();
+                await call.Arg<Stream>().CopyToAsync(copy);
+                artifacts[call.Arg<string>()] = copy.ToArray();
+            });
+        var client = new CachingHelixApiClient(CreateClient(http), cache, new CacheOptions());
+
+        await client.ListWorkItemFilesAsync(WorkItem, JobId);
+        var json = Assert.IsType<string>(cachedFileMetadata);
+        using (var document = JsonDocument.Parse(json))
+        {
+            Assert.Equal(
+                "https://results.blob.core.windows.net/job/Regression_o_3/1/testResults.xml?sv=2026-01-01&sig=REDACTED",
+                document.RootElement[0].GetProperty("Link").GetString());
+        }
+        Assert.DoesNotContain("SECRET-SAS-SIGNATURE", json, StringComparison.Ordinal);
+
+        await using var stream = await client.GetFileAsync(FileName, WorkItem, JobId);
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        Assert.Equal(ResultsXml, await reader.ReadToEndAsync());
+
+        Assert.Contains(new Uri(signedUrl), handler.Requests);
+        Assert.Single(handler.Requests, uri => uri.Host == "results.blob.core.windows.net");
+    }
+
+    [Fact]
+    public async Task LegacyRawLinkInPersistedListing_IsRedactedOnReadAndDownloadUsesFreshLink()
+    {
+        const string legacyLink = "https://results.blob.core.windows.net/job/old.xml?sv=2025-01-01&sig=LEGACY-SAS";
+        using var handler = new FileHandler();
+        using var http = new HttpClient(handler);
+        var cache = CreateCache();
+        await cache.SetMetadataAsync(
+            $"job:{JobId}:wi:{WorkItem}:files",
+            JsonSerializer.Serialize(new[] { new { Name = FileName, Link = legacyLink } }),
+            TimeSpan.FromHours(1));
+        var client = new CachingHelixApiClient(CreateClient(http), cache, new CacheOptions());
+
+        var listed = Assert.Single(await client.ListWorkItemFilesAsync(WorkItem, JobId));
+        Assert.Equal("https://results.blob.core.windows.net/job/old.xml?sv=2025-01-01&sig=REDACTED", listed.Link);
+
+        await using var stream = await client.GetFileAsync(listed, WorkItem, JobId);
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        Assert.Equal(ResultsXml, await reader.ReadToEndAsync());
+        Assert.DoesNotContain(handler.Requests, uri => uri.Query.Contains("LEGACY-SAS", StringComparison.Ordinal));
+        Assert.Contains(new Uri(BlobUrl), handler.Requests);
+    }
+
+    [Fact]
+    public async Task WorkItemSummaryCache_RedactsConsoleOutputUriQuery()
+    {
+        const string signedConsoleUrl = "https://helix.dot.net/api/jobs/job/workitems/Regression_o_3/console?sv=2026-01-01&sig=SECRET-SAS-SIGNATURE";
+        var metadata = new Dictionary<string, string>();
+        string? cachedWorkItems = null;
+        var cache = Substitute.For<ICacheStore>();
+        cache.IsJobCompletedAsync(JobId, Arg.Any<CancellationToken>()).Returns(true);
+        cache.GetMetadataAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => metadata.GetValueOrDefault(call.Arg<string>()));
+        cache.SetMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var json = call.ArgAt<string>(1);
+                metadata[call.ArgAt<string>(0)] = json;
+                cachedWorkItems = json;
+                return Task.CompletedTask;
+            });
+        var api = Substitute.For<IHelixApiClient>();
+        var summary = Substitute.For<IWorkItemSummary>();
+        summary.Name.Returns(WorkItem);
+        summary.ConsoleOutputUri.Returns(signedConsoleUrl);
+        api.ListWorkItemsAsync(JobId, Arg.Any<CancellationToken>())
+            .Returns(new List<IWorkItemSummary> { summary });
+        var client = new CachingHelixApiClient(api, cache, new CacheOptions());
+
+        await client.ListWorkItemsAsync(JobId);
+        var json = Assert.IsType<string>(cachedWorkItems);
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal(
+            "https://helix.dot.net/api/jobs/job/workitems/Regression_o_3/console?sv=2026-01-01&sig=REDACTED",
+            document.RootElement[0].GetProperty("ConsoleOutputUri").GetString());
+        Assert.DoesNotContain("SECRET-SAS-SIGNATURE", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task GetFileAsync_CacheRetainsDownloadedBytesAndSkipsSecondNetworkRequest()
     {
         using var handler = new FileHandler();

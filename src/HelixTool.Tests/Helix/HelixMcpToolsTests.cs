@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using HelixTool.Core;
 using HelixTool.Core.Helix;
 using HelixTool.Mcp.Tools;
@@ -252,6 +253,50 @@ public class HelixMcpToolsTests
         Assert.Equal("https://helix.dot.net/files/artifact.zip", item.Uri);
     }
 
+    [Fact]
+    public async Task Files_RedactsSignedQueryFromReturnedUri()
+    {
+        const string token = "SECRET-SAS-SIGNATURE";
+        const string signedUrl = "https://helix.dot.net/files/artifact.zip?sv=2026-01-01&sig=" + token;
+        var f = Substitute.For<IWorkItemFile>();
+        f.Name.Returns("artifact.zip");
+        f.Link.Returns(signedUrl);
+
+        _mockApi.ListWorkItemFilesAsync("wi1", ValidJobId, Arg.Any<CancellationToken>())
+            .Returns(new List<IWorkItemFile> { f });
+
+        var result = await _tools.Files(ValidJobId, "wi1");
+        var serialized = JsonSerializer.Serialize(result);
+
+        Assert.Equal("https://helix.dot.net/files/artifact.zip?sv=2026-01-01&sig=REDACTED", result.Other[0].Uri);
+        Assert.Contains("sig=REDACTED", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain(token, serialized, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WorkItemDetail_RedactsSignedFileQueryFromReturnedUri()
+    {
+        const string token = "SECRET-SAS-SIGNATURE";
+        const string signedUrl = "https://helix.dot.net/files/output.binlog?sv=2026-01-01&sig=" + token;
+        var detail = Substitute.For<IWorkItemDetails>();
+        detail.ExitCode.Returns(0);
+        detail.State.Returns("Finished");
+        _mockApi.GetWorkItemDetailsAsync("wi1", ValidJobId, Arg.Any<CancellationToken>())
+            .Returns(detail);
+        var file = Substitute.For<IWorkItemFile>();
+        file.Name.Returns("output.binlog");
+        file.Link.Returns(signedUrl);
+        _mockApi.ListWorkItemFilesAsync("wi1", ValidJobId, Arg.Any<CancellationToken>())
+            .Returns(new List<IWorkItemFile> { file });
+
+        var result = await _svc.GetWorkItemDetailAsync(ValidJobId, "wi1");
+        var serialized = JsonSerializer.Serialize(result);
+
+        Assert.Equal("https://helix.dot.net/files/output.binlog?sv=2026-01-01&sig=REDACTED", Assert.Single(result.Files).Uri);
+        Assert.Contains("sig=REDACTED", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain(token, serialized, StringComparison.Ordinal);
+    }
+
     // --- Download tests ---
 
     [Fact]
@@ -416,6 +461,30 @@ public class HelixMcpToolsTests
         Assert.Single(result.Results[0].Files);
         Assert.Equal("results.trx", result.Results[0].Files[0].Name);
         Assert.Equal("https://helix.dot.net/files/results.trx", result.Results[0].Files[0].Uri);
+    }
+
+    [Fact]
+    public async Task FindFilesAsync_RedactsSignedFileQueryFromReturnedUri()
+    {
+        const string token = "SECRET-SAS-SIGNATURE";
+        const string signedUrl = "https://helix.dot.net/files/output.binlog?sv=2026-01-01&sig=" + token;
+        var wi = Substitute.For<IWorkItemSummary>();
+        wi.Name.Returns("wi-signed");
+        _mockApi.ListWorkItemsAsync(ValidJobId, Arg.Any<CancellationToken>())
+            .Returns(new List<IWorkItemSummary> { wi });
+        var file = Substitute.For<IWorkItemFile>();
+        file.Name.Returns("output.binlog");
+        file.Link.Returns(signedUrl);
+        _mockApi.ListWorkItemFilesAsync("wi-signed", ValidJobId, Arg.Any<CancellationToken>())
+            .Returns(new List<IWorkItemFile> { file });
+
+        var result = await _svc.FindFilesAsync(ValidJobId, pattern: "*.binlog");
+        var entry = Assert.Single(Assert.Single(result.Results).Files);
+        var serialized = JsonSerializer.Serialize(result);
+
+        Assert.Equal("https://helix.dot.net/files/output.binlog?sv=2026-01-01&sig=REDACTED", entry.Uri);
+        Assert.Contains("sig=REDACTED", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain(token, serialized, StringComparison.Ordinal);
     }
 
     [Fact]

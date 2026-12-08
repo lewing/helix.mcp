@@ -177,9 +177,14 @@ public class AzdoService
     }
 
     /// <summary>
-    /// Get the build timeline by build ID or AzDO URL.
+    /// Get the build timeline by build ID or AzDO URL. Issue messages are returned with SAS
+    /// signatures redacted (<see cref="SasSignatureRedactor"/>); internal parsers that need the
+    /// provider text use <see cref="GetRawTimelineAsync"/>.
     /// </summary>
     public async Task<AzdoTimeline?> GetTimelineAsync(string buildIdOrUrl, CancellationToken ct = default)
+        => AzdoTimelineProjector.RedactSasSignatures(await GetRawTimelineAsync(buildIdOrUrl, ct));
+
+    private async Task<AzdoTimeline> GetRawTimelineAsync(string buildIdOrUrl, CancellationToken ct)
     {
         var (org, project, buildId) = AzdoIdResolver.Resolve(buildIdOrUrl);
         var timeline = await _client.GetTimelineAsync(org, project, buildId, ct);
@@ -214,10 +219,15 @@ public class AzdoService
 
     /// <summary>
     /// Get build log content by build ID or AzDO URL and log ID.
-    /// Optionally returns only the last N lines.
+    /// Optionally returns only the last N lines. SAS signatures in the returned text are redacted
+    /// (<see cref="SasSignatureRedactor"/>); line structure is unchanged.
     /// </summary>
     public async Task<string?> GetBuildLogAsync(
         string buildIdOrUrl, int logId, int? tailLines = null, CancellationToken ct = default)
+        => SasSignatureRedactor.Redact(await GetRawBuildLogAsync(buildIdOrUrl, logId, tailLines, ct));
+
+    private async Task<string?> GetRawBuildLogAsync(
+        string buildIdOrUrl, int logId, int? tailLines, CancellationToken ct)
     {
         var (org, project, buildId) = AzdoIdResolver.Resolve(buildIdOrUrl);
         IReadOnlyList<AzdoBuildLogEntry>? logsList = null;
@@ -466,7 +476,8 @@ public class AzdoService
 
     /// <summary>
     /// Search a build log for lines matching a pattern.
-    /// Fetches the full log content, then applies <see cref="TextSearchHelper.SearchLines"/>.
+    /// Fetches the full log content (SAS signatures already redacted by
+    /// <see cref="GetBuildLogAsync"/>), then applies <see cref="TextSearchHelper.SearchLines"/>.
     /// </summary>
     public async Task<LogSearchResult> SearchBuildLogAsync(
         string buildIdOrUrl, int logId, string pattern,
@@ -490,6 +501,7 @@ public class AzdoService
 
     /// <summary>
     /// Search timeline records by pattern (case-insensitive substring match on record names and issue messages).
+    /// Issue messages are matched and returned after SAS signature redaction.
     /// </summary>
     public async Task<TimelineSearchResult> SearchTimelineAsync(
         string buildIdOrUrl, string pattern,
@@ -709,13 +721,16 @@ public class AzdoService
             if (remainingMatches <= 0 || logsSearched >= maxLogsToSearch)
                 break;
 
-            var content = await _client.GetBuildLogAsync(org, project, buildId, logId, ct: ct);
+            var content = SasSignatureRedactor.Redact(
+                await _client.GetBuildLogAsync(org, project, buildId, logId, ct: ct));
 
             if (content is null)
                 continue;
 
             logsSearched++;
 
+            // Redacted before searching, so a pattern cannot match a signature value; redaction
+            // never adds or removes line breaks, so line numbers are unchanged.
             var lines = NormalizeAndSplit(content);
             var searchResult = TextSearchHelper.SearchLines(
                 identifier: $"log:{logId}",
@@ -1005,7 +1020,7 @@ public class AzdoService
                             };
                             knownByUrl[issueUrl] = existing;
                         }
-                        var failureContext = record.Name ?? issue.Message;
+                        var failureContext = record.Name ?? SasSignatureRedactor.Redact(issue.Message);
                         if (!existing.MatchedFailures.Contains(failureContext, StringComparer.OrdinalIgnoreCase))
                             existing.MatchedFailures.Add(failureContext);
                     }
@@ -1013,7 +1028,7 @@ public class AzdoService
                              record.Result is not null &&
                              !record.Result.Equals("succeeded", StringComparison.OrdinalIgnoreCase))
                     {
-                        unmatchedFailures.Add($"[{record.Name}] {issue.Message}");
+                        unmatchedFailures.Add($"[{record.Name}] {SasSignatureRedactor.Redact(issue.Message)}");
                     }
                 }
             }
@@ -1323,7 +1338,8 @@ public class AzdoService
         AcquisitionError? timelineAcquisitionError = null;
         try
         {
-            timeline = await GetTimelineAsync(buildIdOrUrl, ct);
+            // Parse provider text; emitted issue messages are redacted in BuildIssueMessages.
+            timeline = await GetRawTimelineAsync(buildIdOrUrl, ct);
         }
         catch (HlxAcquisitionException ex) when (!ct.IsCancellationRequested)
         {
@@ -1567,6 +1583,7 @@ public class AzdoService
             failedWorkItems[jobId] = items;
         }
 
+        workItemName = SasSignatureRedactor.Redact(workItemName);
         if (!items.Contains(workItemName, StringComparer.OrdinalIgnoreCase))
             items.Add(workItemName);
     }
@@ -1578,7 +1595,7 @@ public class AzdoService
             .Where(message => message is not null)
             .Select(message =>
             {
-                var trimmed = message!.Trim();
+                var trimmed = SasSignatureRedactor.Redact(message!).Trim();
                 if (trimmed.Length <= 500)
                     return trimmed;
 
@@ -1898,6 +1915,9 @@ public class AzdoService
         {
             foreach (var failure in monitorJob.Failures)
             {
+                // Parsed from raw issue text (job IDs may come from console URL paths); every
+                // emitted string derived from that text is SAS-redacted.
+                var workItem = SasSignatureRedactor.Redact(failure.WorkItem);
                 rows.Add(new AzdoHelixEvidenceFailure
                 {
                     MonitorJobId = monitorJob.MonitorJobId,
@@ -1908,15 +1928,15 @@ public class AzdoService
                     MonitorTaskId = failure.MonitorTaskId,
                     MonitorTaskName = failure.MonitorTaskName,
                     HelixJobId = failure.HelixJobId,
-                    HelixJobName = failure.HelixJobName,
-                    Leg = failure.Leg,
-                    Queue = failure.Queue,
-                    WorkItem = failure.WorkItem,
-                    State = failure.State,
+                    HelixJobName = SasSignatureRedactor.Redact(failure.HelixJobName),
+                    Leg = SasSignatureRedactor.Redact(failure.Leg),
+                    Queue = SasSignatureRedactor.Redact(failure.Queue),
+                    WorkItem = workItem,
+                    State = SasSignatureRedactor.Redact(failure.State),
                     ExitCode = failure.ExitCode,
-                    Details = failure.Details,
+                    Details = SasSignatureRedactor.Redact(failure.Details),
                     SourceFormat = failure.SourceFormat,
-                    SuggestedFetches = BuildSuggestedHelixFetches(failure.HelixJobId, failure.WorkItem)
+                    SuggestedFetches = BuildSuggestedHelixFetches(failure.HelixJobId, workItem)
                 });
             }
         }

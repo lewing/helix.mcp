@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using HelixTool.Core.Acquisition;
 using HelixTool.Core.Cache;
 using Microsoft.Data.Sqlite;
 
@@ -499,7 +500,7 @@ public sealed class FileEvidenceDeliveryStore(CacheOptions cacheOptions) : IEvid
         {
             EvidenceId = evidenceId,
             Encoding = effectiveEncoding,
-            Text = effectiveEncoding == "utf8" ? Encoding.UTF8.GetString(chunk) : null,
+            Text = effectiveEncoding == "utf8" ? DecodeRedactedText(stream, offsetBytes, chunk) : null,
             Data = effectiveEncoding == "base64" ? Convert.ToBase64String(chunk) : null,
             OffsetBytes = offsetBytes,
             ReturnedBytes = read,
@@ -521,6 +522,32 @@ public sealed class FileEvidenceDeliveryStore(CacheOptions cacheOptions) : IEvid
                 : null,
             Delivery = descriptor
         };
+    }
+
+    /// <summary>
+    /// Decodes a UTF-8 text chunk and redacts SAS <c>sig</c> values (see
+    /// <see cref="SasSignatureRedactor.RedactChunk"/>). Up to
+    /// <see cref="SasSignatureRedactor.ChunkContextBytes"/> preceding bytes are used as detection
+    /// context so a chunk that begins inside a signature, or splits its key, is still redacted.
+    /// Only the returned text changes; stored bytes, offsets and base64 reads stay byte-for-byte.
+    /// </summary>
+    private static string DecodeRedactedText(FileStream stream, long offsetBytes, byte[] chunk)
+    {
+        var text = Encoding.UTF8.GetString(chunk);
+        if (offsetBytes == 0)
+            return SasSignatureRedactor.Redact(text);
+
+        var contextStart = Math.Max(0, offsetBytes - SasSignatureRedactor.ChunkContextBytes);
+        var contextBytes = new byte[offsetBytes - contextStart];
+        stream.Position = contextStart;
+        var contextRead = stream.ReadAtLeast(contextBytes, contextBytes.Length, throwOnEndOfStream: false);
+
+        // Skip a partial UTF-8 sequence at the window start so it cannot decode into stray text.
+        var skip = 0;
+        while (skip < contextRead && skip < 3 && (contextBytes[skip] & 0b1100_0000) == 0b1000_0000)
+            skip++;
+        var context = Encoding.UTF8.GetString(contextBytes, skip, contextRead - skip);
+        return SasSignatureRedactor.RedactChunk(context, text);
     }
 
     private static EvidenceReadResult BuildEmptyResult(EvidenceDescriptor descriptor, long offsetBytes, long totalBytes, string effectiveEncoding) => new()

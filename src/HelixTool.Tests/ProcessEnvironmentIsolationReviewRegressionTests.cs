@@ -25,7 +25,8 @@ public sealed class ProcessEnvironmentIsolationReviewRegressionTests
             typeof(IndependentReviewRegressionTests), typeof(CacheOptionsTests), typeof(SnapshotCommandOutputTests),
             typeof(AzdoEvidenceSurfaceTests), typeof(AcquisitionRedactionRegressionTests),
             typeof(AzdoCliAcquisitionErrorTests), typeof(AzdoPagingPr1CliTests),
-            typeof(AzdoPagingPr1CacheCompatibilityTests), typeof(SnapshotMissErrorShapeTests)
+            typeof(AzdoPagingPr1CacheCompatibilityTests), typeof(SnapshotMissErrorShapeTests),
+            typeof(MonitorLogSignatureRedactionTests)
         ];
         Assert.All(classes, type =>
         {

@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace HelixTool.Mcp;
 
 /// <summary>
@@ -11,18 +14,18 @@ public sealed class ApiKeyMiddleware
     public const string EnvVarName = "HLX_API_KEY";
 
     private readonly RequestDelegate _next;
-    private readonly string _apiKey;
+    private readonly byte[] _apiKeyHash;
 
     public ApiKeyMiddleware(RequestDelegate next, string apiKey)
     {
         _next = next;
-        _apiKey = apiKey;
+        _apiKeyHash = SHA256.HashData(Encoding.UTF8.GetBytes(apiKey));
     }
 
     public async Task InvokeAsync(HttpContext context)
     {
         if (!context.Request.Headers.TryGetValue(HeaderName, out var providedKey) ||
-            !string.Equals(_apiKey, providedKey.ToString(), StringComparison.Ordinal))
+            !KeyMatches(providedKey.ToString()))
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             context.Response.ContentType = "text/plain";
@@ -30,8 +33,15 @@ public sealed class ApiKeyMiddleware
             return;
         }
 
+        McpHttpSecurity.MarkApiKeyAuthenticated(context);
         await _next(context);
     }
+
+    // Hash both sides to a fixed length so FixedTimeEquals does not leak the key length.
+    private bool KeyMatches(string provided)
+        => CryptographicOperations.FixedTimeEquals(
+            SHA256.HashData(Encoding.UTF8.GetBytes(provided)),
+            _apiKeyHash);
 }
 
 public static class ApiKeyMiddlewareExtensions

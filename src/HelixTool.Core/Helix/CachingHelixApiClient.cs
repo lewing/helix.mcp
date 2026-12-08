@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using HelixTool.Core.Acquisition;
 using HelixTool.Core.AzDO;
@@ -24,6 +25,9 @@ public sealed class CachingHelixApiClient : IHelixApiClient, IUncachedHelixFileC
     private readonly ICacheStore _cache;
     private readonly bool _enabled;
     private readonly CacheOptions _options;
+    // Signed file links are never persisted; keep the latest live listing in memory only so
+    // downloads within this client's lifetime can reuse it instead of re-listing per file.
+    private readonly ConcurrentDictionary<string, IReadOnlyList<IWorkItemFile>> _liveFileListings = new(StringComparer.Ordinal);
 
     public CachingHelixApiClient(IHelixApiClient inner, ICacheStore cache, CacheOptions options)
     {
@@ -85,7 +89,8 @@ public sealed class CachingHelixApiClient : IHelixApiClient, IUncachedHelixFileC
             var dtos = TryDeserialize<List<WorkItemSummaryDto>>(cached, cacheKey);
             if (dtos is null)
                 return await FetchAndCacheAsync();
-            return dtos.Cast<IWorkItemSummary>().ToList();
+            // Re-sanitize: entries written before signed-URL redaction may still hold raw links.
+            return dtos.Select(d => (IWorkItemSummary)WorkItemSummaryDto.From(d)).ToList();
         }
 
         if (_options.EvalMode)
@@ -159,7 +164,10 @@ public sealed class CachingHelixApiClient : IHelixApiClient, IUncachedHelixFileC
             var dtos = TryDeserialize<List<WorkItemFileDto>>(cached, cacheKey);
             if (dtos is null)
                 return await FetchAndCacheAsync();
-            return dtos.Cast<IWorkItemFile>().ToList();
+            if (!_options.EvalMode && _liveFileListings.TryGetValue(cacheKey, out var live))
+                return live;
+            // Re-sanitize: entries written before signed-URL redaction may still hold raw links.
+            return dtos.Select(d => (IWorkItemFile)WorkItemFileDto.From(d)).ToList();
         }
 
         if (_options.EvalMode)
@@ -178,6 +186,7 @@ public sealed class CachingHelixApiClient : IHelixApiClient, IUncachedHelixFileC
             var ttl = await GetTtlAsync(jobId, RunningMediumTtl, CompletedLongTtl, ct);
             var json = JsonSerializer.Serialize(result.Select(WorkItemFileDto.From).ToList());
             await _cache.SetMetadataAsync(cacheKey, json, ttl, ct);
+            _liveFileListings[cacheKey] = result.Select(f => (IWorkItemFile)new LiveWorkItemFile(f.Name, f.Link)).ToList();
 
             return result;
         }
@@ -280,16 +289,27 @@ public sealed class CachingHelixApiClient : IHelixApiClient, IUncachedHelixFileC
     private async Task<Stream> DownloadResolvedFileAsync(
         IWorkItemFile file, string workItemName, string jobId, CancellationToken ct)
     {
+        if (!_enabled || _options.EvalMode)
+            return await _inner.GetFileAsync(file, workItemName, jobId, ct);
+
+        if (file is WorkItemFileDto)
+        {
+            // Persisted metadata intentionally contains no signed link. Resolve a fresh
+            // URL for this outbound request rather than trying to download from cached metadata.
+            var fresh = await ResolveFileAsync(file.Name, workItemName, jobId, bypassCache: true, ct);
+            return await _inner.GetFileAsync(fresh, workItemName, jobId, ct);
+        }
+
         try
         {
             return await _inner.GetFileAsync(file, workItemName, jobId, ct);
         }
         catch (HlxAcquisitionException ex) when (
-            _enabled && !_options.EvalMode && file is WorkItemFileDto &&
+            file is LiveWorkItemFile &&
             ex.Error.Operation == "download_helix_file" &&
             ex.Error.HttpStatus is 401 or 403 or 404 or 410)
         {
-            // Cached listing URLs may expire before the metadata TTL. Refresh only after
+            // Reused listing URLs may expire before the metadata TTL. Refresh only after
             // a blob failure, and let a second failure retain its original classification.
             var fresh = await ResolveFileAsync(file.Name, workItemName, jobId, bypassCache: true, ct);
             return await _inner.GetFileAsync(fresh, workItemName, jobId, ct);
@@ -422,7 +442,10 @@ public sealed class CachingHelixApiClient : IHelixApiClient, IUncachedHelixFileC
 
     private record WorkItemSummaryDto(string Name, int? ExitCode, string? ConsoleOutputUri) : IWorkItemSummary
     {
-        public static WorkItemSummaryDto From(IWorkItemSummary s) => new(s.Name, s.ExitCode, s.ConsoleOutputUri);
+        public static WorkItemSummaryDto From(IWorkItemSummary s)
+            => new(s.Name, s.ExitCode, s.ConsoleOutputUri is null
+                ? null
+                : AcquisitionRedaction.RedactUrlWithQueryMarker(s.ConsoleOutputUri));
     }
 
     private record WorkItemDetailsDto(int? ExitCode, string? State, string? MachineName, DateTimeOffset? Started, DateTimeOffset? Finished) : IWorkItemDetails
@@ -430,8 +453,13 @@ public sealed class CachingHelixApiClient : IHelixApiClient, IUncachedHelixFileC
         public static WorkItemDetailsDto From(IWorkItemDetails d) => new(d.ExitCode, d.State, d.MachineName, d.Started, d.Finished);
     }
 
+    private sealed record LiveWorkItemFile(string Name, string? Link) : IWorkItemFile;
+
     private record WorkItemFileDto(string Name, string? Link) : IWorkItemFile
     {
-        public static WorkItemFileDto From(IWorkItemFile f) => new(f.Name, f.Link);
+        public static WorkItemFileDto From(IWorkItemFile f)
+            => new(f.Name, f.Link is null
+                ? null
+                : AcquisitionRedaction.RedactUrlWithQueryMarker(f.Link));
     }
 }

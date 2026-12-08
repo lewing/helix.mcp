@@ -7,7 +7,8 @@ namespace HelixTool.Mcp;
 /// <summary>
 /// Extracts Helix token from the HTTP Authorization header.
 /// Supports "Bearer {token}" and "token {token}" formats (case-insensitive scheme).
-/// Falls back to HELIX_ACCESS_TOKEN env var if no header present.
+/// Falls back to the server's HELIX_ACCESS_TOKEN env var only for requests authenticated via
+/// HLX_API_KEY; unauthenticated requests without an Authorization header get no token.
 /// </summary>
 public sealed class HttpContextHelixTokenAccessor : IHelixTokenAccessor
 {
@@ -22,7 +23,9 @@ public sealed class HttpContextHelixTokenAccessor : IHelixTokenAccessor
 
     public string? GetAccessToken()
     {
-        var authHeader = _httpContextAccessor.HttpContext?.Request.Headers.Authorization.ToString();
+        var context = _httpContextAccessor.HttpContext;
+        var fallbackToken = McpHttpSecurity.IsApiKeyAuthenticated(context) ? _fallbackToken : null;
+        var authHeader = context?.Request.Headers.Authorization.ToString();
         if (!string.IsNullOrEmpty(authHeader))
         {
             var spaceIdx = authHeader.IndexOf(' ');
@@ -37,8 +40,8 @@ public sealed class HttpContextHelixTokenAccessor : IHelixTokenAccessor
                 }
             }
             // Unknown scheme or no space — fall back to env var
-            return _fallbackToken;
+            return fallbackToken;
         }
-        return _fallbackToken;
+        return fallbackToken;
     }
 }

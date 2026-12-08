@@ -105,4 +105,20 @@ public class HelixIdResolverTests
         var ex = Assert.Throws<ArgumentException>(() => HelixIdResolver.ResolveJobId(url));
         Assert.Contains("Invalid job ID", ex.Message);
     }
+
+    [Fact]
+    public void ResolveJobId_InvalidUrl_DoesNotEchoQueryFragmentOrToken()
+    {
+        const string token = "SECRET-SAS-TOKEN";
+        const string url = "https://helix.dot.net/api/jobs/not-a-guid/details?sv=2026-01-01&sig=" + token + "#SECRET-FRAGMENT";
+
+        var ex = Assert.Throws<ArgumentException>(() => HelixIdResolver.ResolveJobId(url));
+
+        Assert.Contains("Invalid job ID", ex.Message);
+        Assert.DoesNotContain("sv=", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("sig=", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(token, ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET-FRAGMENT", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(url, ex.Message, StringComparison.Ordinal);
+    }
 }
