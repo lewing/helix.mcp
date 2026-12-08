@@ -48,12 +48,75 @@ public class SecurityValidationTests
     }
 
     [Fact]
-    public async Task DownloadFromUrl_HttpScheme_DoesNotThrowArgumentException()
+    public async Task DownloadFromUrl_HttpScheme_ThrowsArgumentException()
     {
-        var ex = await Record.ExceptionAsync(() =>
-            _svc.DownloadFromUrlAsync("http://example.com/file.txt"));
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => _svc.DownloadFromUrlAsync("http://helix.dot.net/file.txt"));
+    }
 
-        Assert.IsNotType<ArgumentException>(ex);
+    [Theory]
+    [InlineData("https://example.com/file.txt?sig=SECRET")]
+    [InlineData("https://169.254.169.254/metadata?sig=SECRET")]
+    [InlineData("https://helix.dot.net.evil.example/file?sig=SECRET")]
+    [InlineData("https://user:SECRET@helix.dot.net/file")]
+    public async Task DownloadFromUrl_DisallowedHost_ThrowsWithoutEchoingSecrets(string url)
+    {
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => _svc.DownloadFromUrlAsync(url));
+
+        Assert.DoesNotContain("SECRET", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DownloadFromUrl_RedirectToDisallowedHost_ThrowsWithoutFollowing()
+    {
+        var handler = new RedirectHandler("https://169.254.169.254/latest/meta-data?sig=SECRET");
+        var svc = new HelixService(_mockApi, new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) });
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(
+            () => svc.DownloadFromUrlAsync("https://helix.dot.net/api/jobs/j/workitems/w/files/a.txt"));
+
+        Assert.DoesNotContain("SECRET", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(new[] { "helix.dot.net" }, handler.Requests.Select(u => u.Host));
+    }
+
+    [Fact]
+    public async Task DownloadFromUrl_RedirectToBlobStorage_Succeeds()
+    {
+        var handler = new RedirectHandler("https://helixre8s23ayyeko0k025g8.blob.core.windows.net/results/a.txt?sv=1&sig=x");
+        var svc = new HelixService(_mockApi, new HttpClient(handler));
+
+        var path = await svc.DownloadFromUrlAsync("https://helix.dot.net/api/jobs/j/workitems/w/files/a.txt");
+        try
+        {
+            Assert.Equal("payload", await File.ReadAllTextAsync(path));
+            Assert.Equal(2, handler.Requests.Count);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private sealed class RedirectHandler(string location) : HttpMessageHandler
+    {
+        public List<Uri> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.RequestUri!);
+            if (request.RequestUri!.Host == "helix.dot.net")
+            {
+                var redirect = new HttpResponseMessage(System.Net.HttpStatusCode.Found) { RequestMessage = request };
+                redirect.Headers.Location = new Uri(location);
+                return Task.FromResult(redirect);
+            }
+
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new StringContent("payload")
+            });
+        }
     }
 
     [Fact]

@@ -23,7 +23,9 @@ public static class HelixIdResolver
             }
         }
 
-        throw new ArgumentException($"Invalid job ID: must be a GUID or Helix URL containing a job GUID. Got: '{input}'", nameof(input));
+        throw new ArgumentException(
+            "Invalid job ID: must be a GUID or Helix URL containing a job GUID.",
+            nameof(input));
     }
 
     /// <summary>

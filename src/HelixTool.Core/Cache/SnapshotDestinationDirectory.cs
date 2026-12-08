@@ -214,7 +214,10 @@ internal sealed class SnapshotDestinationDirectory : IDisposable
             if (SnapshotExporter.PathEntryExists(path))
                 continue;
 
-            Directory.CreateDirectory(path);
+            if (OperatingSystem.IsWindows())
+                Directory.CreateDirectory(path);
+            else
+                Directory.CreateDirectory(path, SnapshotTemporaryDirectory.OwnerOnlyDirectoryMode);
             SafeFileHandle? handle = null;
             try
             {
@@ -1160,6 +1163,14 @@ internal sealed class SnapshotDestinationDirectory : IDisposable
 
 internal sealed class SnapshotTemporaryDirectory : IDisposable
 {
+    internal const UnixFileMode OwnerOnlyDirectoryMode =
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    internal const UnixFileMode OwnerOnlyFileMode =
+        UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+    private readonly HashSet<string> _createdDirectories = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
     internal SnapshotTemporaryDirectory(
         string name,
         SafeFileHandle handle,
@@ -1187,20 +1198,28 @@ internal sealed class SnapshotTemporaryDirectory : IDisposable
     internal void CreateDirectory(string relativePath)
     {
         var current = GetCurrentPath();
+        var relative = string.Empty;
         foreach (var component in SnapshotDestinationDirectory.GetRelativePathComponents(relativePath))
         {
             current = Path.Combine(current, component);
+            relative = Path.Combine(relative, component);
             if (!SnapshotExporter.PathEntryExists(current))
             {
-                Directory.CreateDirectory(current);
+                if (OperatingSystem.IsWindows())
+                    Directory.CreateDirectory(current);
+                else
+                    Directory.CreateDirectory(current, OwnerOnlyDirectoryMode);
+                _createdDirectories.Add(relative);
                 continue;
             }
 
             var directory = new DirectoryInfo(current);
-            if (!Directory.Exists(current) || SnapshotDestinationDirectory.IsLink(directory))
+            if (!Directory.Exists(current)
+                || SnapshotDestinationDirectory.IsLink(directory)
+                || !_createdDirectories.Contains(relative))
             {
                 throw new InvalidOperationException(
-                    $"Staged snapshot path component is not a direct directory: {component}");
+                    $"Staged snapshot path component is not an exporter-owned direct directory: {component}");
             }
         }
     }
@@ -1211,13 +1230,20 @@ internal sealed class SnapshotTemporaryDirectory : IDisposable
         if (components.Length > 1)
             CreateDirectory(Path.Combine(components[..^1]));
 
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            BufferSize = 81920,
+            Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
+        };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = OwnerOnlyFileMode;
+
         return new FileStream(
             Path.Combine(GetCurrentPath(), Path.Combine(components)),
-            FileMode.CreateNew,
-            FileAccess.Write,
-            FileShare.None,
-            bufferSize: 81920,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
+            options);
     }
 
     public void Dispose() => Handle.Dispose();

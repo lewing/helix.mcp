@@ -15,6 +15,20 @@ HelixToolUserAgent.Initialize(Assembly.GetExecutingAssembly().GetName().Version?
 
 var builder = WebApplication.CreateBuilder(args);
 
+// HTTP hardening: never expose a credential-bearing server on the network without an API key,
+// and only accept loopback Host headers (DNS-rebinding defense) unless HLX_ALLOWED_HOSTS says otherwise.
+var apiKeyConfigured = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(ApiKeyMiddleware.EnvVarName));
+var nonLoopbackEndpoints = McpHttpSecurity.EnsureSafeListenConfiguration(builder.Configuration, apiKeyConfigured);
+if (nonLoopbackEndpoints.Count > 0
+    && string.IsNullOrWhiteSpace(builder.Configuration[McpHttpSecurity.AllowedHostsEnvVar])
+    && string.IsNullOrWhiteSpace(builder.Configuration["AllowedHosts"]))
+{
+    Console.Error.WriteLine(
+        $"warning: listening on {string.Join(", ", nonLoopbackEndpoints)} but only loopback Host headers are allowed. " +
+        $"Set {McpHttpSecurity.AllowedHostsEnvVar} to the hostname(s) clients use.");
+}
+builder.Services.AddMcpHostFiltering();
+
 // Named HttpClients via IHttpClientFactory — avoids socket exhaustion, enables timeout config
 builder.Services.AddHttpClient("HelixDownload", c =>
 {
@@ -26,11 +40,18 @@ builder.Services.AddHttpClient("AzDO", c =>
     c.Timeout = TimeSpan.FromMinutes(5);
     HelixToolUserAgent.Apply(c);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+// helix_download url=...: redirects are followed manually by HelixService so each hop is
+// validated against the Helix file-host allowlist (no blind SSRF via redirects).
+builder.Services.AddHttpClient("HelixUrlDownload", c =>
+{
+    c.Timeout = TimeSpan.FromMinutes(5);
+    HelixToolUserAgent.Apply(c);
+}).ConfigurePrimaryHttpMessageHandler(HelixUrlDownloadHandler.Create);
 
 // HttpContext accessor for per-request token resolution
 builder.Services.AddHttpContextAccessor();
 
-// Token accessor reads from Authorization header, falls back to env var
+// Token accessor reads from Authorization header; falls back to env var only for API-key-authenticated requests
 builder.Services.AddScoped<IHelixTokenAccessor, HttpContextHelixTokenAccessor>();
 
 // Factories are singleton — create instances on demand
@@ -89,7 +110,12 @@ builder.Services.AddScoped<IHelixApiClient>(sp =>
 });
 
 // AzDO services — singleton token accessor, scoped API client with caching decorator
-builder.Services.AddSingleton<IAzdoTokenAccessor, AzCliAzdoTokenAccessor>();
+// The shared server AzDO credential is only used for requests authenticated via HLX_API_KEY.
+builder.Services.AddSingleton<AzCliAzdoTokenAccessor>();
+builder.Services.AddScoped<IAzdoTokenAccessor>(sp =>
+    new ApiKeyGatedAzdoTokenAccessor(
+        sp.GetRequiredService<AzCliAzdoTokenAccessor>(),
+        sp.GetRequiredService<IHttpContextAccessor>()));
 builder.Services.AddScoped<AzdoApiClient>(sp =>
     new AzdoApiClient(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("AzDO"),
@@ -105,11 +131,11 @@ builder.Services.AddScoped<IAzdoAcquisitionFailureRecorder>(sp =>
     new CachingAzdoAcquisitionFailureRecorder(
         sp.GetRequiredService<ICacheStore>(),
         sp.GetRequiredService<CacheOptions>()));
-// HelixService in normal mode — real HelixDownload HttpClient
+// HelixService in normal mode — direct URL downloads use the no-auto-redirect client.
 builder.Services.AddScoped<HelixService>(sp =>
     new HelixService(
         sp.GetRequiredService<IHelixApiClient>(),
-        sp.GetRequiredService<IHttpClientFactory>().CreateClient("HelixDownload")));
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("HelixUrlDownload")));
 }
 
 // Inject IHelixApiClient so GetHelixJobsAsync can use the canonical Helix-side Job.ListAsync(source) path (#92)
@@ -154,6 +180,7 @@ builder.Services
     .WithResourcesFromAssembly(typeof(HelixMcpTools).Assembly);
 
 var app = builder.Build();
+app.UseMcpRequestValidation();
 app.UseApiKeyAuthIfConfigured();
 app.MapMcp();
 app.Run();

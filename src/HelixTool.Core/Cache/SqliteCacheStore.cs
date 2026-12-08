@@ -44,11 +44,20 @@ public sealed class SqliteCacheStore : ICacheStore
     {
         _options = options;
         var root = options.GetEffectiveCacheRoot();
-        Directory.CreateDirectory(root);
-
         var dbPath = Path.Combine(root, "cache.db");
         _artifactsDir = Path.Combine(root, "artifacts");
-        Directory.CreateDirectory(_artifactsDir);
+        if (options.EvalMode)
+        {
+            // Never chmod or create files inside a read-only snapshot.
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(_artifactsDir);
+        }
+        else
+        {
+            EnsurePrivateDirectory(root);
+            EnsurePrivateDirectory(_artifactsDir);
+            EnsurePrivateDatabaseFile(dbPath);
+        }
 
         // Eval mode: open read-only so SQLite handles any existing WAL correctly and no
         // DDL or PRAGMA mutations can reach the snapshot database.  The WAL file (if any)
@@ -82,6 +91,67 @@ public sealed class SqliteCacheStore : ICacheStore
             // canceled token this pass needs to observe.
             var maintenanceToken = _maintenanceCts.Token;
             StartupMaintenance = Task.Run(() => EvictExpiredAsync(asOf, maintenanceToken));
+        }
+    }
+
+    private const UnixFileMode OwnerOnlyDirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    private const UnixFileMode OwnerOnlyFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private const UnixFileMode GroupOtherMask =
+        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+    /// <summary>Creates <paramref name="path"/> as 0700 on Unix and tightens an existing broader directory.</summary>
+    internal static void EnsurePrivateDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
+
+        Directory.CreateDirectory(path, OwnerOnlyDirectoryMode);
+        TightenUnixMode(path, OwnerOnlyDirectoryMode);
+    }
+
+    /// <summary>Pre-creates cache.db as 0600 on Unix (SQLite gives -wal/-shm the same mode) and tightens an existing file.</summary>
+    private static void EnsurePrivateDatabaseFile(string dbPath)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        if (!File.Exists(dbPath))
+        {
+            try
+            {
+                using var _ = new FileStream(dbPath, new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.ReadWrite | FileShare.Delete,
+                    UnixCreateMode = OwnerOnlyFileMode,
+                });
+            }
+            catch (IOException) when (File.Exists(dbPath))
+            {
+                // Another process created it concurrently; tighten below.
+            }
+        }
+
+        TightenUnixMode(dbPath, OwnerOnlyFileMode);
+    }
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    private static void TightenUnixMode(string path, UnixFileMode ownerMode)
+    {
+        try
+        {
+            var mode = File.GetUnixFileMode(path);
+            if ((mode & GroupOtherMask) != 0)
+                File.SetUnixFileMode(path, (mode & ~GroupOtherMask) | ownerMode);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // Best effort: e.g. a shared cache directory owned by another user.
         }
     }
 
@@ -280,7 +350,7 @@ public sealed class SqliteCacheStore : ICacheStore
         return Task.CompletedTask;
     }
 
-    private static string EncodeMetadataValue(string value)
+    internal static string EncodeMetadataValue(string value)
     {
         if (value.IndexOf('\0') < 0 &&
             !value.StartsWith(EncodedNulMetadataPrefix, StringComparison.Ordinal) &&
@@ -769,7 +839,7 @@ public sealed class SqliteCacheStore : ICacheStore
         {
             if (Directory.Exists(_artifactsDir))
                 Directory.Delete(_artifactsDir, recursive: true);
-            Directory.CreateDirectory(_artifactsDir);
+            EnsurePrivateDirectory(_artifactsDir);
         }
         catch (IOException) { /* Best effort */ }
 

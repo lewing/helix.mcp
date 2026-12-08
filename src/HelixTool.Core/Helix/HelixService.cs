@@ -208,7 +208,7 @@ public class HelixService
         {
             var files = await _api.ListWorkItemFilesAsync(workItem, id, cancellationToken);
             return files.Select(f => new FileEntry(
-                f.Name, f.Link ?? ""
+                f.Name, AcquisitionRedaction.RedactUrlWithQueryMarker(f.Link ?? "")
             )).ToList();
         }
         catch (HttpRequestException ex)
@@ -275,7 +275,7 @@ public class HelixService
     /// <param name="workItem">Work item name.</param>
     /// <param name="tailLines">If set, return only the last N lines.</param>
     /// <param name="cancellationToken">Optional cancellation token.</param>
-    /// <returns>The console log text (full or tailed).</returns>
+    /// <returns>The console log text (full or tailed) with SAS signatures redacted; line structure is unchanged.</returns>
     /// <exception cref="HelixException">Thrown when the log is not found or the API is unreachable.</exception>
     public async Task<string> GetConsoleLogContentAsync(string jobId, string workItem, int? tailLines = null, CancellationToken cancellationToken = default)
     {
@@ -290,9 +290,9 @@ public class HelixService
             var content = await reader.ReadToEndAsync(cancellationToken);
 
             if (tailLines.HasValue)
-                return StringHelpers.TailLines(content, tailLines.Value);
+                content = StringHelpers.TailLines(content, tailLines.Value);
 
-            return content;
+            return SasSignatureRedactor.Redact(content);
         }
         catch (HttpRequestException ex)
         {
@@ -376,7 +376,7 @@ public class HelixService
                 cancellationToken);
             var matching = files
                 .Where(f => MatchesPattern(f.Name, pattern))
-                .Select(f => new FileEntry(f.Name, f.Link ?? ""))
+                .Select(f => new FileEntry(f.Name, AcquisitionRedaction.RedactUrlWithQueryMarker(f.Link ?? "")))
                 .ToList();
             if (matching.Count > 0)
                 scanResults.Add(new FileSearchResult(wi.Name, matching));
@@ -464,41 +464,99 @@ public class HelixService
     private static bool HasGlobWildcard(string pattern)
         => pattern.IndexOfAny(['*', '?', '[']) >= 0;
 
-    /// <summary>Download a file from a direct URL (e.g., blob storage URI) to a temp file.</summary>
-    /// <param name="url">Direct file URL to download.</param>
+    private const int MaxDownloadRedirects = 5;
+
+    /// <summary>
+    /// Returns true when <paramref name="uri"/> is an https URL on a host Helix serves work-item
+    /// files from: the Helix API (<c>helix.dot.net</c>) or Azure Blob Storage result containers.
+    /// </summary>
+    public static bool IsAllowedDownloadUrl(Uri uri)
+    {
+        if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo))
+            return false;
+        if (uri.HostNameType != UriHostNameType.Dns)
+            return false;
+        var host = uri.IdnHost.TrimEnd('.');
+        return host.Equals("helix.dot.net", StringComparison.OrdinalIgnoreCase)
+            || (host.EndsWith(".blob.core.windows.net", StringComparison.OrdinalIgnoreCase)
+                && host.Length > ".blob.core.windows.net".Length);
+    }
+
+    private static void EnsureAllowedDownloadUrl(Uri uri, string paramName)
+    {
+        if (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+            throw new ArgumentException($"Only HTTPS URLs are supported. Got scheme '{uri.Scheme}'.", paramName);
+        if (!IsAllowedDownloadUrl(uri))
+            throw new ArgumentException(
+                $"URL '{AcquisitionRedaction.RedactUrlWithQueryMarker(uri.OriginalString)}' is not an allowed Helix file URL. " +
+                "Only https URLs on helix.dot.net or *.blob.core.windows.net are supported.",
+                paramName);
+    }
+
+    /// <summary>Download a file from a direct Helix file URL (helix.dot.net or Azure blob storage) to a temp file.</summary>
+    /// <param name="url">Direct https file URL on helix.dot.net or *.blob.core.windows.net. Redirects are only followed to the same allowlist.</param>
     /// <param name="cancellationToken">Optional cancellation token.</param>
     /// <returns>The absolute path of the downloaded file.</returns>
+    /// <exception cref="ArgumentException">Thrown when the URL or a redirect target is not an allowed Helix file URL.</exception>
     /// <exception cref="HelixException">Thrown when the download fails.</exception>
     public async Task<string> DownloadFromUrlAsync(string url, IProgress<ProgressUpdate>? progress = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        var redactedUrl = AcquisitionRedaction.RedactUrlWithQueryMarker(url);
 
         try
         {
             var uri = new Uri(url);
-            if (uri.Scheme != "http" && uri.Scheme != "https")
-                throw new ArgumentException($"Only HTTP and HTTPS URLs are supported. Got scheme '{uri.Scheme}'.", nameof(url));
+            EnsureAllowedDownloadUrl(uri, nameof(url));
             var fileName = Uri.UnescapeDataString(uri.Segments[^1]);
             var safeName = CacheSecurity.SanitizePathSegment(Path.GetFileName(fileName));
             var path = Path.Combine(Path.GetTempPath(), $"helix-download-{safeName}");
             CacheSecurity.ValidatePathWithinRoot(path, Path.GetTempPath());
 
-            using var response = await _httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
+            // Follow redirects manually so every hop is held to the same host allowlist.
+            HttpResponseMessage response;
+            var current = uri;
+            var redirects = 0;
+            while (true)
+            {
+                response = await _httpClient.GetAsync(current, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                var finalUri = response.RequestMessage?.RequestUri;
+                if (finalUri is not null && finalUri != current && !IsAllowedDownloadUrl(finalUri))
+                {
+                    response.Dispose();
+                    EnsureAllowedDownloadUrl(finalUri, nameof(url));
+                }
 
-            var totalBytes = response.Content.Headers.ContentLength;
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var file = File.Create(path);
+                var status = (int)response.StatusCode;
+                if (status is < 300 or > 399 || response.Headers.Location is null)
+                    break;
 
-            await ProgressReporter.CopyToWithProgressAsync(
-                stream,
-                file,
-                totalBytes,
-                (copied, total) => total is not null
-                    ? $"Downloaded {ProgressReporter.FormatMB(copied)} of {ProgressReporter.FormatMB(total.Value)} ({safeName})"
-                    : $"Downloaded {ProgressReporter.FormatMB(copied)} ({safeName})",
-                progress,
-                cancellationToken);
+                var location = response.Headers.Location;
+                response.Dispose();
+                if (++redirects > MaxDownloadRedirects)
+                    throw new ArgumentException($"Too many redirects while downloading '{redactedUrl}'.", nameof(url));
+                current = location.IsAbsoluteUri ? location : new Uri(current, location);
+                EnsureAllowedDownloadUrl(current, nameof(url));
+            }
+
+            using (response)
+            {
+                response.EnsureSuccessStatusCode();
+
+                var totalBytes = response.Content.Headers.ContentLength;
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                await using var file = File.Create(path);
+
+                await ProgressReporter.CopyToWithProgressAsync(
+                    stream,
+                    file,
+                    totalBytes,
+                    (copied, total) => total is not null
+                        ? $"Downloaded {ProgressReporter.FormatMB(copied)} of {ProgressReporter.FormatMB(total.Value)} ({safeName})"
+                        : $"Downloaded {ProgressReporter.FormatMB(copied)} ({safeName})",
+                    progress,
+                    cancellationToken);
+            }
 
             return path;
         }
@@ -553,7 +611,7 @@ public class HelixService
             : null;
         var consoleLogUrl = $"https://helix.dot.net/api/2019-06-17/jobs/{id}/workitems/{workItem}/console";
         var fileEntries = files.Select(f => new FileEntry(
-            f.Name, f.Link ?? ""
+            f.Name, AcquisitionRedaction.RedactUrlWithQueryMarker(f.Link ?? "")
         )).ToList();
 
         var exitCode = details.ExitCode ?? -1;
@@ -680,7 +738,8 @@ public class HelixService
         ArgumentException.ThrowIfNullOrWhiteSpace(workItem);
         ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
 
-        // Stream directly to memory instead of writing to disk then reading back
+        // Stream directly to memory instead of writing to disk then reading back. The content is
+        // already SAS-redacted, so the pattern is matched against redacted text.
         var content = await GetConsoleLogContentAsync(jobId, workItem, tailLines: null, cancellationToken);
         // Split handling CRLF/CR/LF, strip \r, and omit trailing empty element from final newline
         var allLines = content.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
@@ -725,6 +784,9 @@ public class HelixService
                 return new FileContentSearchResult(fileName, [], 0, false, true);
 
             var allLines = await File.ReadAllLinesAsync(filePath, cancellationToken);
+            // Redact before searching so patterns cannot match signature values; one line in, one line out.
+            for (var i = 0; i < allLines.Length; i++)
+                allLines[i] = SasSignatureRedactor.Redact(allLines[i]);
             var searchResult = TextSearchHelper.SearchLines(fileName, allLines, pattern, contextLines, maxMatches);
 
             return new FileContentSearchResult(fileName, searchResult.Matches, searchResult.TotalLines, searchResult.Truncated, false);

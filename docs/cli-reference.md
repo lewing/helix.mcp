@@ -54,7 +54,7 @@ hlx status https://helix.dot.net/api/jobs/02d8bd09-9400-4e86-8d2b-7a6ca21c5009/d
 
 ### `hlx logs <jobId> <workItem>`
 
-Download console log to a temp file and print the path.
+Download console log to a temp file and print the path. The saved file is the original log, byte-for-byte, so any signed URLs in it are not redacted; MCP `helix_logs`, which returns log text, shows SAS signatures as `sig=REDACTED`.
 
 ```bash
 hlx logs 02d8bd09 "dotnet-watch.Tests.dll.1"
@@ -70,7 +70,16 @@ hlx files 02d8bd09 "dotnet-watch.Tests.dll.1"
 
 ### `hlx download <jobId> <workItem> [--pattern PAT]` or `hlx download --url <url>`
 
-Download work item files to a temp directory, or download a file by direct blob storage URL.
+Download work item files to a temp directory, or download a file by direct blob storage URL. `--url` (and MCP `helix_download`) only accepts `https` URLs on `helix.dot.net` and `*.blob.core.windows.net`; redirects are followed manually (at most 5) with each hop validated. Helix file URLs printed in output are redacted to a validated SAS allowlist:
+
+- **Kept** (values that fail validation are dropped): `sv` (`yyyy-MM-dd`), `st`/`se` (ISO-8601 UTC date or date-time), `sr` (`b`, `bs`, `bv`, `c`, `d`, `f`, `s`), `sp` (1–16 distinct characters from known Azure SAS permissions, in a recognized service/account permission order), `spr` (`https` or `https,http`), `ss` (1–4 of `b`/`f`/`q`/`t`), `srt` (1–3 of `s`/`c`/`o`). `sp` uses a fixed set of service/account permission orderings; this is not full resource-specific SAS validation.
+- **`sig`** is replaced with `sig=REDACTED`; every other parameter is removed. If anything was removed, `&REDACTED` is appended; if no field is kept, the query is just `?REDACTED`.
+- Keys are matched case-sensitively after URL-decoding, kept values are re-encoded, and userinfo and fragments are stripped.
+
+```text
+in:  https://helix.blob.core.windows.net/logs/console.log?sv=2021-08-06&se=2026-12-01T00%3A00%3A00Z&sr=b&sp=r&skoid=abc&sig=AbC%2B123
+out: https://helix.blob.core.windows.net/logs/console.log?sv=2021-08-06&se=2026-12-01T00%3A00%3A00Z&sr=b&sp=r&sig=REDACTED&REDACTED
+```
 
 ```bash
 hlx download 02d8bd09 "dotnet-watch.Tests.dll.1" --pattern "*.binlog"
@@ -104,7 +113,7 @@ hlx batch-status 02d8bd09 a1b2c3d4 e5f6a7b8
 
 ### `hlx search-log <jobId> <workItem> <pattern> [--file-name NAME] [--context N] [--max-matches N]`
 
-Search a work item's console log or an uploaded file for lines matching a pattern.
+Search a work item's console log or an uploaded file for lines matching a pattern. SAS signatures in returned lines are shown as `sig=REDACTED` (the rest of each URL is unchanged); redaction happens before matching.
 
 ```bash
 hlx search-log 02d8bd09 "dotnet-watch.Tests.dll.1" "error CS"
@@ -189,7 +198,9 @@ records or any timeline issue) for ordinary triage; it resolves to `all` once an
 no `--filter` given, so a deliberate exact lookup is not implicitly narrowed to failures.
 `--projection compact` returns identity/count rows without preview text; `--projection full`
 returns original record detail (including Phase by default); `--projection summary` returns
-aggregate counts only, no records.
+aggregate counts only, no records. SAS signatures in issue text (such as Helix monitor
+`Console:` URLs) are shown as `sig=REDACTED`, including in `--raw-json`, `--output`, and
+file/evidence deliveries.
 
 Paging uses `--offset`/`--limit` (default 10 rows) plus a server-reported `viewId` — pass the
 prior response's `viewId` back on the next page so a changed/stale source is rejected instead
@@ -237,7 +248,7 @@ hlx azdo timeline 12345678 --record-id <guid> --projection full
 
 ### `hlx azdo log <buildId> <logId> [--tail-lines N] [--full]`
 
-Get log content for a build log entry. Use log IDs from `timeline` output. Default tail: 500 lines; `--full` fetches the complete log.
+Get log content for a build log entry. Use log IDs from `timeline` output. Default tail: 500 lines; `--full` fetches the complete log. SAS signatures in the printed text are shown as `sig=REDACTED` (the rest of each URL is unchanged); the cached log is stored as fetched.
 
 ```bash
 hlx azdo log 12345678 42
@@ -394,7 +405,7 @@ hlx azdo artifacts 12345678 --pattern "Logs_Build_*" --all
 
 ### `hlx azdo search-log <buildId> [--log-id N] [--pattern P] [--context-lines N] [--max-matches N] [--max-logs N] [--min-lines N]`
 
-Search a specific build log, or omit `--log-id` to search ranked build log steps across the build.
+Search a specific build log, or omit `--log-id` to search ranked build log steps across the build. SAS signatures in returned lines are shown as `sig=REDACTED`; redaction happens before matching.
 
 ```bash
 hlx azdo search-log 12345678 --log-id 42 --pattern "error CS"
@@ -403,7 +414,7 @@ hlx azdo search-log 12345678 --pattern "FAIL" --max-matches 30
 
 ### `hlx azdo search-timeline <buildId> <pattern> [--type Stage|Job|Task] [--result failed|all]`
 
-Search timeline records by name or issue pattern.
+Search timeline records by name or issue pattern. SAS signatures in issue text are shown as `sig=REDACTED`; redaction happens before matching.
 
 ```bash
 hlx azdo search-timeline 12345678 "test"
@@ -497,7 +508,7 @@ Without `--json`, the CLI prints a deterministic human-readable plan. With `--js
   - `workItem` — Helix work-item name (used with `helixJobId` by work-item-scoped fetches).
   - `state` — Work-item state (e.g., `"Finished"`, `"Active"`).
   - `exitCode` — Work-item exit code (if available).
-  - `details` — Raw work-item failure details or error message.
+  - `details` — Work-item failure details or error message as reported by the monitor, with SAS signatures (for example in its `Console:` URL) shown as `sig=REDACTED`. Fetch the log with `helixJobId` + `workItem` (see `suggestedFetches`) rather than that URL.
   - `sourceFormat` — Parsing source: `"legacy"` (dotnet arcade v5 format), `"monitor-warning"`, or `"monitor-tree"`.
   - `suggestedFetches[]` — Deterministic drilldown fetch intents for scripts. Each contains:
     - `tool` — MCP/CLI tool name. Emitted values are `"helix_work_item"`, `"helix_logs"`, and `"helix_files"`.
@@ -676,7 +687,9 @@ Reads only scoped hlx-owned references, not arbitrary filesystem paths.
 data with an exact next action. Large requested lengths remain valid and advance
 in chunks. Binary `auto` offers its file delivery rather than unsolicited base64.
 `--output PATH` copies the **complete** verified backing payload, independently
-of inline range selectors. `--resume true` reuses identical output;
+of inline range selectors. Text-mode reads show SAS signatures as `sig=REDACTED`;
+`--encoding base64` and `--output PATH` return the stored bytes unchanged.
+`--resume true` reuses identical output;
 `--overwrite` authorizes replacement. `--json` and `--schema` are supported.
 Use the same `--cache-dir DIR` as the originating CLI download when reading a
 reference produced under an explicitly selected live cache root.
@@ -1009,6 +1022,8 @@ If the temporary cache directory was already deleted (for example by OS temp-dir
 
 Export the current cache as an offline eval snapshot. The snapshot preserves cache keys and can be replayed in eval mode (see `HLX_EVAL_SNAPSHOT` below). Current exports use snapshot schema v2.
 
+The copied database's URL metadata is sanitized before publication; this does not rewrite or scan artifact contents. Referenced artifact bytes/logs are copied verbatim. On Unix, the published snapshot root/directories use mode `0700`, and its database/artifact files use `0600`.
+
 ```bash
 hlx snapshot export /tmp/my-snapshot
 ```
@@ -1240,7 +1255,9 @@ When a direct build-log body is empty, hlx validates the logId against the build
 | `HLX_EVAL_AZDO_PARTITION` | Optional eval-mode AzDO cache partition selector. Use `public` or `cache-xxxxxxxx` when a snapshot contains multiple AzDO partitions, or to override automatic single-partition/manifest selection. |
 | `HLX_CACHE_MAX_SIZE_MB` | Max cache size in MB (default: 1024, set to `0` to disable caching). File evidence delivery has a separate 25% soft sub-budget and 24-hour pins; with `0`, delivery still works under the per-user base cache root’s `delivery-ephemeral/` with a 256 MiB soft budget. `hlx collect azdo-build` requires caching and rejects `0`. |
 | `HLX_DISABLE_FILE_SEARCH` | Set to `true` to disable file content search tools |
-| `HLX_API_KEY` | Require API key for HTTP MCP server access |
+| `HLX_API_KEY` | Require API key (`X-Api-Key` header, constant-time compare; missing/wrong key → `401`) for HTTP MCP server access. Required to listen on any non-loopback address. The server's `HELIX_ACCESS_TOKEN` and shared AzDO credential are used only for requests authenticated with this key. |
+| `HLX_ALLOWED_HOSTS` | HTTP MCP server: comma- or semicolon-separated `Host` header allowlist. Falls back to ASP.NET `AllowedHosts`, then `localhost;127.0.0.1;[::1]`. Disallowed hosts get `400` (blocks DNS rebinding). |
+| `HLX_ALLOWED_ORIGINS` | HTTP MCP server: comma-separated browser `Origin` allowlist (default empty). Requests with any other `Origin` get `403`; requests without `Origin` (non-browser clients) are unaffected. |
 
 ## Failure Categorization
 

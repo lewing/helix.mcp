@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using HelixTool.Core.Acquisition;
 using HelixTool.Core.Text;
 
 namespace HelixTool.Core.AzDO;
@@ -54,6 +55,51 @@ public static class AzdoTimelineProjector
     /// </summary>
     public static void Validate(TimelineProjectionRequest request) => ValidateRequest(request);
 
+    /// <summary>
+    /// Returns <paramref name="timeline"/> with SAS <c>sig</c> values redacted from every issue
+    /// message (see <see cref="SasSignatureRedactor"/>). Returns the same instance when no message
+    /// changes, so already-redacted timelines are not copied.
+    /// </summary>
+    internal static AzdoTimeline RedactSasSignatures(AzdoTimeline timeline)
+    {
+        ArgumentNullException.ThrowIfNull(timeline);
+
+        List<AzdoTimelineRecord>? records = null;
+        for (var i = 0; i < timeline.Records.Count; i++)
+        {
+            var record = timeline.Records[i];
+            var issues = RedactSasSignatures(record.Issues);
+            if (issues is null)
+                continue;
+
+            records ??= [.. timeline.Records];
+            records[i] = record with { Issues = issues };
+        }
+
+        return records is null ? timeline : timeline with { Records = records };
+    }
+
+    /// <summary>Redacted copy of <paramref name="issues"/>, or null when no message changes.</summary>
+    private static AzdoIssue[]? RedactSasSignatures(IReadOnlyList<AzdoIssue>? issues)
+    {
+        if (issues is not { Count: > 0 })
+            return null;
+
+        AzdoIssue[]? copy = null;
+        for (var i = 0; i < issues.Count; i++)
+        {
+            var message = issues[i].Message;
+            var redacted = SasSignatureRedactor.Redact(message);
+            if (string.Equals(message, redacted, StringComparison.Ordinal))
+                continue;
+
+            copy ??= [.. issues];
+            copy[i] = issues[i] with { Message = redacted };
+        }
+
+        return copy;
+    }
+
 
     public static TimelineProjectionResult Project(AzdoTimeline timeline, TimelineProjectionRequest request)
     {
@@ -62,6 +108,9 @@ public static class AzdoTimelineProjector
 
         ValidateRequest(request);
 
+        // Every projection (previews, full records, file deliveries, viewId) is derived from issue
+        // text with SAS signatures already redacted. Idempotent for already-redacted timelines.
+        timeline = RedactSasSignatures(timeline);
         var records = timeline.Records;
 
         // Build the id index without throwing on duplicate GUIDs — a malformed graph fails closed

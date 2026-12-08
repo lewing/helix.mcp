@@ -102,7 +102,7 @@ public sealed class HelixMcpTools
         return $"{(int)d.TotalSeconds}s";
     }
 
-    [McpServerTool(Name = "helix_logs", Title = "Helix Work Item Logs", ReadOnly = true, Idempotent = true), Description("Get console log content for a Helix work item. Requires a Helix job GUID/URL plus work item name (or full Helix work item URL).")]
+    [McpServerTool(Name = "helix_logs", Title = "Helix Work Item Logs", ReadOnly = true, Idempotent = true), Description("Get console log content for a Helix work item. Requires a Helix job GUID/URL plus work item name (or full Helix work item URL). Use this, not monitor Console: URLs, to read a failed work item's console. SAS signatures (sig=) in returned text are redacted.")]
     public async Task<string> Logs(
         [Description("Helix job ID as a JSON string (GUID), Helix job URL, or full Helix work item URL; not an AzDO build ID")] string jobId,
         [Description("Helix work item name; optional only when jobId is a full Helix work item URL")] string? workItem = null,
@@ -172,7 +172,7 @@ public sealed class HelixMcpTools
         }, "get work item files", isKnownException: IsHelixKnownException);
     }
 
-    [McpServerTool(Name = "helix_download", Title = "Download Helix Files or URL", Destructive = false, Idempotent = true, UseStructuredContent = true), Description("Download Helix work-item files by file glob or download a direct Helix file URL. Returns local file paths.")]
+    [McpServerTool(Name = "helix_download", Title = "Download Helix Files or URL", Destructive = false, Idempotent = true, UseStructuredContent = true), Description("Download Helix work-item files by file glob or download a direct Helix file URL. Returns local file paths. Never pass AzDO monitor Console: URLs (signed credentials); use helix_logs(jobId, workItem) instead.")]
     public async Task<DownloadResult> Download(
         [Description("Helix job ID as a JSON string (GUID), Helix job URL, or full Helix work item URL; not an AzDO build ID")] string? jobId = null,
         [Description("Helix work item name; optional only when jobId is a full Helix work item URL")] string? workItem = null,
@@ -289,7 +289,7 @@ public sealed class HelixMcpTools
         }, "get work item details", isKnownException: IsHelixKnownException);
     }
 
-    [McpServerTool(Name = "helix_search", Title = "Search Helix Work Item Content", ReadOnly = true, Idempotent = true, UseStructuredContent = true), Description("Search a Helix work item console log or uploaded file for case-insensitive text matches with context. Requires Helix job/work-item identifiers, not AzDO build IDs.")]
+    [McpServerTool(Name = "helix_search", Title = "Search Helix Work Item Content", ReadOnly = true, Idempotent = true, UseStructuredContent = true), Description("Search a Helix work item console log or uploaded file for case-insensitive text matches with context. Requires Helix job/work-item identifiers, not AzDO build IDs. SAS signatures (sig=) are redacted before matching.")]
     public async Task<SearchResult> SearchLog(
         [Description("Helix job ID as a JSON string (GUID), Helix job URL, or full Helix work item URL; not an AzDO build ID")] string jobId,
         [Description("Helix work item name; optional only when jobId is a full Helix work item URL")] string? workItem = null,

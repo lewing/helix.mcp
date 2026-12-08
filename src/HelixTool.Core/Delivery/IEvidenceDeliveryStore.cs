@@ -41,7 +41,8 @@ public interface IEvidenceDeliveryStore
     /// <summary>
     /// Read a bounded range of a previously materialized evidence entry. <paramref name="encoding"/>
     /// is <c>auto</c>/<c>utf8</c>/<c>base64</c>; auto resolves to utf8 for text media types and
-    /// base64 otherwise. Throws <see cref="EvidenceNotFoundException"/> when the id is unknown or
+    /// base64 otherwise. UTF-8 text has SAS <c>sig</c> values redacted; base64 data is byte-for-byte.
+    /// Throws <see cref="EvidenceNotFoundException"/> when the id is unknown or
     /// scoped to a different cache partition.
     /// </summary>
     EvidenceReadResult Read(

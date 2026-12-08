@@ -286,7 +286,7 @@ public sealed class AzdoMcpTools
     };
 
     [McpServerTool(Name = "azdo_log", Title = "AzDO Build Log", ReadOnly = true, Idempotent = true),
-     Description("Get Azure DevOps (AzDO) log content for a build step. Use the AzDO log ID from azdo_timeline. Returns last N lines by default.")]
+     Description("Get Azure DevOps (AzDO) log content for a build step. Use the AzDO log ID from azdo_timeline. Returns last N lines by default. SAS signatures (sig=) in returned text are redacted.")]
     public async Task<string> Log(
         [Description("AzDO build ID as a JSON string (for example, '1438863') or full Azure DevOps build URL; not a Helix job ID")] string buildIdOrUrl,
         [Description("AzDO log ID from azdo_timeline")] int logId,
@@ -356,7 +356,7 @@ public sealed class AzdoMcpTools
     }
 
     [McpServerTool(Name = "azdo_search_log", Title = "Search AzDO Build Logs", ReadOnly = true, Idempotent = true, UseStructuredContent = true),
-     Description("Search Azure DevOps (AzDO) build step logs for a case-insensitive text pattern. Provide logId for one step, or omit it to search all ranked steps.")]
+     Description("Search Azure DevOps (AzDO) build step logs for a case-insensitive text pattern. Provide logId for one step, or omit it to search all ranked steps. SAS signatures (sig=) are redacted before matching.")]
     public async Task<CrossStepSearchResult> SearchLog(
         [Description("AzDO build ID as a JSON string (for example, '1438863') or full Azure DevOps build URL; not a Helix job ID")] string buildIdOrUrl,
         [Description("AzDO log ID from azdo_timeline")] int? logId = null,

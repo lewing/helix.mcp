@@ -43,6 +43,14 @@ public class HttpContextHelixTokenAccessorTests : IDisposable
         _httpContextAccessor.HttpContext = context;
     }
 
+    // Runs the real API-key middleware so the request carries the server-side auth marker.
+    private static void AuthenticateViaApiKey(HttpContext context)
+    {
+        context.Request.Headers[ApiKeyMiddleware.HeaderName] = "test-api-key";
+        new ApiKeyMiddleware(_ => Task.CompletedTask, "test-api-key").InvokeAsync(context).GetAwaiter().GetResult();
+        Assert.True(McpHttpSecurity.IsApiKeyAuthenticated(context));
+    }
+
     private void SetNoHttpContext()
     {
         _httpContextAccessor.HttpContext = null;
@@ -82,12 +90,31 @@ public class HttpContextHelixTokenAccessorTests : IDisposable
         Environment.SetEnvironmentVariable("HELIX_ACCESS_TOKEN", "env-token-value");
         var context = new DefaultHttpContext();
         // No Authorization header set
+        AuthenticateViaApiKey(context);
         _httpContextAccessor.HttpContext = context;
 
         var accessor = CreateAccessor();
         var result = accessor.GetAccessToken();
 
         Assert.Equal("env-token-value", result);
+    }
+
+    [Fact]
+    public void GetAccessToken_NoAuthHeader_EnvVarSet_UnauthenticatedRequest_ReturnsNull()
+    {
+        Environment.SetEnvironmentVariable("HELIX_ACCESS_TOKEN", "env-token-value");
+        _httpContextAccessor.HttpContext = new DefaultHttpContext();
+
+        Assert.Null(CreateAccessor().GetAccessToken());
+    }
+
+    [Fact]
+    public void GetAccessToken_NoHttpContext_EnvVarSet_ReturnsNull()
+    {
+        Environment.SetEnvironmentVariable("HELIX_ACCESS_TOKEN", "env-token-value");
+        SetNoHttpContext();
+
+        Assert.Null(CreateAccessor().GetAccessToken());
     }
 
     // --- 4. No auth header, no env var ---
@@ -122,6 +149,7 @@ public class HttpContextHelixTokenAccessorTests : IDisposable
     {
         Environment.SetEnvironmentVariable("HELIX_ACCESS_TOKEN", "fallback-token");
         SetAuthorizationHeader("");
+        AuthenticateViaApiKey(_httpContextAccessor.HttpContext!);
 
         var accessor = CreateAccessor();
         var result = accessor.GetAccessToken();
@@ -226,11 +254,21 @@ public class HttpContextHelixTokenAccessorTests : IDisposable
     {
         Environment.SetEnvironmentVariable("HELIX_ACCESS_TOKEN", "env-fallback");
         SetAuthorizationHeader("Basic dXNlcjpwYXNz");
+        AuthenticateViaApiKey(_httpContextAccessor.HttpContext!);
 
         var accessor = CreateAccessor();
         var result = accessor.GetAccessToken();
 
         Assert.Equal("env-fallback", result);
+    }
+
+    [Fact]
+    public void GetAccessToken_UnknownScheme_UnauthenticatedRequest_ReturnsNull()
+    {
+        Environment.SetEnvironmentVariable("HELIX_ACCESS_TOKEN", "env-fallback");
+        SetAuthorizationHeader("Basic dXNlcjpwYXNz");
+
+        Assert.Null(CreateAccessor().GetAccessToken());
     }
 
 }

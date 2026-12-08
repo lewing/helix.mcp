@@ -179,7 +179,7 @@ hlx snapshot validate /tmp/my-snapshot       # Verify integrity
 HLX_EVAL_SNAPSHOT=/tmp/my-snapshot hlx status <jobId>  # Use snapshot
 ```
 
-Snapshots preserve all cached data and artifact files. When `HLX_EVAL_SNAPSHOT` is set, `hlx` runs entirely offline against the snapshot's SQLite database, including the non-secret AzDO cache partition recorded during collection; replay does not need `AZDO_TOKEN` or `az login`. For scanner bundles, prefer collecting in CI with `hlx collect azdo-build --export`, upload the snapshot, and investigate anywhere from the complete keys populated during collection. See the [CLI reference](docs/cli-reference.md#snapshot-commands) for partition selection and the complete workflow.
+Snapshots preserve cached metadata and artifact bytes. During export, URL query metadata in the copied database is sanitized; artifact files are copied verbatim and are not content-scanned or rewritten. On Unix, the published snapshot root and directories are created owner-only (0700), and database/artifact files owner read/write only (0600). When `HLX_EVAL_SNAPSHOT` is set, `hlx` runs entirely offline against the snapshot's SQLite database, including the non-secret AzDO cache partition recorded during collection; replay does not need `AZDO_TOKEN` or `az login`. For scanner bundles, prefer collecting in CI with `hlx collect azdo-build --export`, upload the snapshot, and investigate anywhere from the complete keys populated during collection. See the [CLI reference](docs/cli-reference.md#snapshot-commands) for partition selection and the complete workflow.
 
 Schema v2 snapshots also preserve deterministic acquisition failures (`not_found`, `access_denied`, `invalid_response`) recorded during live collection. Offline replay returns the original provider failure with `source: "snapshot"`, `replayed: true`, and `recordedAt`; keys never collected into the snapshot return `kind: "not_in_snapshot"`, `provider: "cache"`.
 
@@ -342,7 +342,13 @@ The stdio MCP server (`hlx mcp`, which `dotnet dnx lewing.helix.mcp` runs) uses 
 }
 ```
 
-The HTTP MCP server supports per-request auth via `Authorization: Bearer <token>` headers (falling back to `HELIX_ACCESS_TOKEN`; it does not read `hlx login` credentials), with isolated cache per client. Set `HLX_API_KEY` to gate server access.
+The HTTP MCP server supports per-request auth via `Authorization: Bearer <token>` headers, with isolated cache per client; it never reads `hlx login` credentials. Set `HLX_API_KEY` to gate server access (`X-Api-Key` header, compared in constant time; a missing or wrong key gets `401`). The server's `HELIX_ACCESS_TOKEN` and shared AzDO credential are used **only** for requests authenticated with `HLX_API_KEY`; other requests get no server Helix token and anonymous AzDO access.
+
+HTTP mode hardening:
+
+- **Loopback by default** — the server refuses to start if any listen address (`urls`/`ASPNETCORE_URLS`/`--urls`, `ASPNETCORE_HTTP_PORTS`/`ASPNETCORE_HTTPS_PORTS`, or Kestrel endpoints) is non-loopback and `HLX_API_KEY` is not set. With a key but no host allowlist, it warns you to set `HLX_ALLOWED_HOSTS`.
+- **Host filtering** — `Host` headers are checked against `HLX_ALLOWED_HOSTS` (comma- or semicolon-separated), falling back to ASP.NET `AllowedHosts`, then `localhost;127.0.0.1;[::1]`. A disallowed `Host` gets `400`, which defeats DNS-rebinding attacks from browsers.
+- **Origin check** — requests carrying an `Origin` header not listed in `HLX_ALLOWED_ORIGINS` (comma-separated, default empty) get `403`. Requests without `Origin` (non-browser MCP clients) are allowed.
 
 ## Installation
 
@@ -449,10 +455,14 @@ Images are published on tagged releases (`v*`); the publish workflow also suppor
 
 - **Safe XML parsing** — DTD processing prohibited, XmlResolver disabled, 50 MB character limit (XXE/billion-laughs protection)
 - **Path traversal protection** — all cache/download paths sanitized and validated against designated roots
-- **URL scheme validation** — only HTTP/HTTPS accepted for downloads
+- **Download URL allowlist** — `helix_download` / `hlx download --url` (CLI, stdio, and HTTP) only fetch `https` URLs on `helix.dot.net` and `*.blob.core.windows.net`; redirects are followed manually (at most 5) and every hop is validated
+- **Signed URL redaction** — Helix file URLs in tool output keep only validated, non-secret SAS fields (`sv`, `st`, `se`, `sr`, `sp`, `spr`, `ss`, `srt`); `sig` becomes `sig=REDACTED`, every other parameter is removed (marked by a trailing `&REDACTED`), and userinfo/fragments are stripped (see [`hlx download`](docs/cli-reference.md#hlx-download-jobid-workitem---pattern-pat-or-hlx-download---url-url)); `hlx snapshot export` sanitizes URL metadata in the exported database without changing the live cache. Artifact bytes are preserved verbatim and are not content-scanned.
+- **Log and issue text redaction** — signed URLs embedded in log/issue text that hlx returns (for example, the Helix queue monitor's `Console: <signed URL>` warnings) have only their SAS `sig` value replaced, as `sig=REDACTED`; the rest of the URL and other query parameters are left intact. This applies to `azdo_log`, `azdo_search_log`, `azdo_timeline` issue text (including file/evidence deliveries), `azdo_search_timeline`, `azdo_build_analysis` failure text, `azdo_helix_jobs` messages and failed work items, `azdo_evidence_plan` `helixFailures[].details`, `helix_logs`, `helix_search` (console and uploaded files), and `hlx_read_evidence` text mode, plus their CLI equivalents; search tools redact before matching. Unchanged byte-for-byte: the local cache, snapshot artifact bytes, files written by downloads (`helix_download`, `azdo_download_artifacts`, `azdo_download_test_attachments`, `hlx logs` console-log files), and `hlx_read_evidence` base64 reads. Only SAS `sig` values are targeted — other secrets in logs are not scrubbed, and existing transcripts, caches, and snapshots are not rewritten. To follow a monitor failure, use its Helix job ID and work item with `helix_logs` (or the evidence plan's `suggestedFetches`), not the `Console:` URL.
+- **HTTP mode hardening** — loopback-only unless `HLX_API_KEY` is set, `Host`/`Origin` allowlists against DNS rebinding and browser callers, constant-time API key comparison (see [Authentication](#authentication))
+- **Cache and snapshot permissions** — on Unix, cache/snapshot directories are `0700`, and cache/snapshot database and artifact files are `0600`
 - **File search toggle** — set `HLX_DISABLE_FILE_SEARCH=true` to disable content search tools
 - **Credential storage** — tokens managed by OS keychain via `git credential`, never stored in plaintext
-- **Cache sensitivity** — cached CI logs may contain secrets; treat the cache directory as sensitive. Tokens are never cached — only an irreversible 8-char hash is used for directory isolation
+- **Cache sensitivity** — cached CI logs and downloaded files may contain secrets, including unredacted signed URLs until they expire (redaction applies only to returned text); treat the cache directory and download locations as sensitive. Tokens are never cached — only an irreversible 8-char hash is used for directory isolation
 
 ## Known Issues
 

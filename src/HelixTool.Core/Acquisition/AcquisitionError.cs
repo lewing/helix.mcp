@@ -182,7 +182,7 @@ internal static class AcquisitionErrorFactory
 internal static class AcquisitionRedaction
 {
     private static readonly Regex s_urlRegex = new(
-        "https?://[^\\s\"'<>]+",
+        "https?://[^\\s\"]+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public static IReadOnlyDictionary<string, object?> RedactResource(IReadOnlyDictionary<string, object?> resource)
@@ -208,14 +208,138 @@ internal static class AcquisitionRedaction
             var suffix = text[suffixStart..];
             return TryRedactUrl(candidate, out var redacted)
                 ? string.Concat(redacted, suffix)
-                : text;
+                : string.Concat(RedactedMarker, suffix);
         });
 
-    private static bool TryRedactUrl(string value, out string redacted)
+    /// <summary>
+    /// Strips userinfo and fragment and reduces the query to validated, non-secret SAS parameters
+    /// (see <see cref="SanitizeSasQuery"/>), so the URL stays recognisable but unusable.
+    /// </summary>
+    public static string RedactUrlWithQueryMarker(string value)
+    {
+        if (TryRedactUrl(value, out var redacted, includeQueryMarker: true))
+            return redacted;
+        if (value.Contains("://", StringComparison.Ordinal)
+            || value.StartsWith("http:", StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("https:", StringComparison.OrdinalIgnoreCase))
+            return "REDACTED";
+
+        var queryStart = value.IndexOf('?');
+        var fragmentStart = value.IndexOf('#');
+        if (fragmentStart >= 0 && (queryStart < 0 || fragmentStart < queryStart))
+            return value[..fragmentStart];
+        if (queryStart < 0)
+            return value;
+        var queryEnd = fragmentStart >= 0 ? fragmentStart : value.Length;
+        return string.Concat(value[..queryStart], SanitizeSasQuery(value[(queryStart + 1)..queryEnd]));
+    }
+
+    private const string RedactedMarker = "REDACTED";
+
+    // Azure SAS parameters that carry no secret and have a fixed, validated format: service version,
+    // start/expiry times, resource type, permissions, allowed protocols, and account-SAS service /
+    // resource-type flags. Everything else is dropped, including identity-bearing or free-form fields
+    // (sip, si, skoid/sktid/skt/ske/sks/skv, saoid/suoid/scid, rsc*, ses, sdd) and any non-SAS parameter.
+    private static readonly Dictionary<string, Regex> s_safeSasParameters = new(StringComparer.Ordinal)
+    {
+        ["sv"] = new(@"^\d{4}-\d{2}-\d{2}$", RegexOptions.CultureInvariant),
+        ["st"] = new(@"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?Z)?$", RegexOptions.CultureInvariant),
+        ["se"] = new(@"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?Z)?$", RegexOptions.CultureInvariant),
+        ["sr"] = new(@"^(b|bs|bv|c|d|f|s)$", RegexOptions.CultureInvariant),
+        ["spr"] = new(@"^(https|https,http)$", RegexOptions.CultureInvariant),
+        ["ss"] = new(@"^[bfqt]{1,4}$", RegexOptions.CultureInvariant),
+        ["srt"] = new(@"^[sco]{1,3}$", RegexOptions.CultureInvariant),
+    };
+
+    /// <summary>
+    /// Rebuilds a query string (without the leading '?') keeping only allowlisted, format-validated SAS
+    /// parameters. <c>sig</c> becomes <c>sig=REDACTED</c>; if anything else was removed a trailing
+    /// <c>REDACTED</c> segment is appended. Returns the new query including '?'.
+    /// </summary>
+    private static string SanitizeSasQuery(string rawQuery)
+    {
+        var kept = new List<string>();
+        var dropped = false;
+        foreach (var part in rawQuery.Split('&'))
+        {
+            if (part.Length == 0)
+                continue;
+            var eq = part.IndexOf('=');
+            var key = SafeUnescape(eq >= 0 ? part[..eq] : part);
+            var value = eq >= 0 ? SafeUnescape(part[(eq + 1)..]) : null;
+
+            if (key == "sig")
+                kept.Add("sig=" + RedactedMarker);
+            else if (key is not null && value is not null
+                && key == "sp" && IsValidSasPermissions(value))
+                kept.Add(key + "=" + Uri.EscapeDataString(value));
+            else if (key is not null && value is not null
+                && s_safeSasParameters.TryGetValue(key, out var format) && format.IsMatch(value))
+                kept.Add(key + "=" + Uri.EscapeDataString(value));
+            else
+                dropped = true;
+        }
+
+        if (dropped || kept.Count == 0)
+            kept.Add(RedactedMarker);
+        return "?" + string.Join('&', kept);
+    }
+
+    private static string? SafeUnescape(string value)
+    {
+        try
+        {
+            return Uri.UnescapeDataString(value);
+        }
+        catch (UriFormatException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsValidSasPermissions(string value)
+        => value.Length is > 0 and <= 16
+            && value.All(static c => "racwdxytmeopilu".IndexOf(c) >= 0)
+            && value.Distinct().Count() == value.Length
+            && s_sasPermissionOrders.Any(order => IsSubsequence(value, order));
+
+    private static readonly string[] s_sasPermissionOrders =
+    [
+        "racwdxytmeopi", // Blob and Data Lake service SAS
+        "rcwdla",        // File service SAS
+        "raup",          // Queue service SAS
+        "raud",          // Table service SAS
+        "rwdlacup",      // Account SAS
+    ];
+
+    private static bool IsSubsequence(string value, string order)
+    {
+        var position = 0;
+        foreach (var permission in value)
+        {
+            position = order.IndexOf(permission, position);
+            if (position < 0)
+                return false;
+            position++;
+        }
+
+        return true;
+    }
+
+    private static bool TryRedactUrl(string value, out string redacted, bool includeQueryMarker = false)
     {
         if (Uri.TryCreate(value, UriKind.Absolute, out var uri)
             && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
         {
+            var queryStart = value.IndexOf('?');
+            var fragmentStart = value.IndexOf('#');
+            var hasQuery = queryStart >= 0 && (fragmentStart < 0 || queryStart < fragmentStart);
+            if (!hasQuery && fragmentStart < 0 && string.IsNullOrEmpty(uri.UserInfo))
+            {
+                redacted = value;
+                return true;
+            }
+
             var builder = new UriBuilder(uri.Scheme, uri.Host, uri.IsDefaultPort ? -1 : uri.Port, uri.AbsolutePath)
             {
                 UserName = string.Empty,
@@ -224,6 +348,11 @@ internal static class AcquisitionRedaction
                 Fragment = string.Empty
             };
             redacted = builder.Uri.GetLeftPart(UriPartial.Path);
+            if (includeQueryMarker && hasQuery)
+            {
+                var queryEnd = fragmentStart > queryStart ? fragmentStart : value.Length;
+                redacted = string.Concat(redacted, SanitizeSasQuery(value[(queryStart + 1)..queryEnd]));
+            }
             return true;
         }
 
@@ -232,5 +361,5 @@ internal static class AcquisitionRedaction
     }
 
     private static bool IsTrailingPunctuation(char value)
-        => value is '.' or ',' or ';' or ':' or ')' or ']' or '}';
+        => value is '.' or ',' or ';' or ':' or ')' or ']' or '}' or '\'' or '<' or '>';
 }

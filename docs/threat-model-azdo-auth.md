@@ -58,7 +58,7 @@ The main residual risks are architectural rather than cryptographic:
 [hlx CLI or MCP server process]
         |
         |-- stdio mode: local same-user boundary
-        |-- HTTP mode: remote client boundary (+ optional X-Api-Key gate)
+        |-- HTTP mode: remote client boundary (+ X-Api-Key gate, Host/Origin allowlists)
         |
         |  TB2: server-side AzDO auth chain
         |   +--> [AZDO_TOKEN env var]
@@ -159,7 +159,7 @@ No env token
 | Error propagation | `HttpRequestException` messages to CLI/MCP client | Auth source names, truncated server error bodies | Common token leaks covered; upstream-body leaks still possible |
 | Process memory | `_cachedCredential`, `DisplayToken`, HTTP headers | Raw token lifetime | In-memory only, but retained for process lifetime |
 | Cache/storage coupling | `CachingAzdoApiClient` + cache root selection | AzDO response persistence after auth | Tokens not cached in payloads; response isolation is weaker than the README suggests in CLI/stdio paths |
-| MCP transport | stdio or HTTP | Who can cause server-side AzDO requests | Strongest risk in HTTP/shared-server deployments |
+| MCP transport | stdio or HTTP | Who can cause server-side AzDO requests | Strongest risk in HTTP/shared-server deployments; HTTP is loopback-only without `HLX_API_KEY` and rejects foreign `Host`/`Origin` |
 
 ---
 
@@ -172,7 +172,7 @@ No env token
 - **Component:** HTTP MCP server + singleton `IAzdoTokenAccessor`
 - **Threat:** A remote MCP client can make requests that Azure DevOps sees as the **server's** AzDO identity, not the caller's identity. In HTTP mode, the effective AzDO principal is shared across all clients.
 - **Severity:** High
-- **Current mitigation:** Stdio mode is the default; HTTP mode can be gated with `HLX_API_KEY` / `X-Api-Key`; the chain itself is explicit and narrow.
+- **Current mitigation:** Stdio mode is the default; HTTP mode can be gated with `HLX_API_KEY` / `X-Api-Key` (constant-time comparison); the chain itself is explicit and narrow. The HTTP server refuses to listen on a non-loopback address unless `HLX_API_KEY` is set, and requests without their own `Authorization: Bearer` header get the server's `HELIX_ACCESS_TOKEN` and shared AzDO credential only when authenticated with `HLX_API_KEY`; other requests get no server Helix token and anonymous AzDO.
 - **Residual risk:** Any client that can invoke MCP tools against the server can pivot through whatever AzDO access the server process has (private orgs, internal projects, broader-than-expected tenancy access).
 - **Recommendation:** Treat AzDO auth as explicitly **server-scoped** in docs and deployment guidance. For shared HTTP deployments, prefer per-request AzDO delegation or a separate server identity with tightly limited AzDO permissions.
 
@@ -299,9 +299,27 @@ No env token
 - **Component:** MCP server trust boundary
 - **Threat:** An AI agent with tool access can leverage the server's AzDO credential breadth, which may exceed the principal intended for that agent or client. This is especially relevant when the same server services multiple agents, repos, or tenants.
 - **Severity:** High
-- **Current mitigation:** Optional API-key gating for HTTP; stdio inherits local-user boundaries; the auth chain does not broaden itself beyond the chosen env/Azure CLI/`az` identity.
+- **Current mitigation:** API-key gating for HTTP (mandatory for non-loopback binds); `Host`/`Origin` allowlists block browser-driven callers (see T-15); stdio inherits local-user boundaries; the auth chain does not broaden itself beyond the chosen env/Azure CLI/`az` identity.
 - **Residual risk:** The server becomes a privilege concentrator. A prompt-injected or over-entitled client can query private AzDO resources simply because the server can.
 - **Recommendation:** Run shared MCP servers under least-privilege AzDO identities, segment servers by trust zone, and prefer per-request or per-tenant AzDO delegation where practical.
+
+### T-15
+- **Category:** Elevation of Privilege / Spoofing
+- **Component:** HTTP MCP server reachable from a local browser
+- **Threat:** A malicious web page uses DNS rebinding (attacker hostname resolving to `127.0.0.1`) or direct cross-origin requests to drive a loopback HTTP MCP server, invoking tools with the server's Helix/AzDO credentials.
+- **Severity:** High
+- **Current mitigation:** ✅ **Addressed.** `Host` headers are checked against `HLX_ALLOWED_HOSTS` (then ASP.NET `AllowedHosts`, then `localhost;127.0.0.1;[::1]`) and rejected with `400`; requests with an `Origin` not in `HLX_ALLOWED_ORIGINS` (default empty) are rejected with `403`; server-credential fallback requires `HLX_API_KEY`.
+- **Residual risk:** Operators who add broad entries to the allowlists re-open the attack; non-browser local processes are not constrained by `Host`/`Origin` checks.
+- **Recommendation:** Keep allowlists minimal and set `HLX_API_KEY` even for loopback deployments shared with untrusted local software.
+
+### T-16
+- **Category:** Information Disclosure
+- **Component:** `helix_download`, Helix file URLs in tool output, signed URLs embedded in returned AzDO/Helix log and issue text, cache/snapshots
+- **Threat:** Signed (SAS) Helix blob URLs in outputs, snapshots, or cache files leak time-limited read access; an arbitrary-URL download can be abused for SSRF or to send requests to unintended hosts. The arcade Helix queue monitor writes failed work-item warnings with a `Console: <signed blob URL>` line into AzDO task logs and timeline issues; for internal builds these are container-scoped read+list SAS links (`sr=c&sp=rl`) valid for about 7 days. An `azdo_search_log` result returned such a signature verbatim, persisting it in an agent session transcript.
+- **Severity:** Medium
+- **Current mitigation:** ✅ **Addressed.** `helix_download` (all transports) only fetches `https` URLs on `helix.dot.net` and `*.blob.core.windows.net`, following at most 5 redirects manually with each hop validated; the direct-download clients disable automatic redirects so application code can validate each hop before requesting it. Helix file URLs in outputs keep only format-validated, non-secret SAS fields (`sv`, `st`, `se`, `sr`, `sp`, `spr`, `ss`, `srt`), with `sig=REDACTED` and all other parameters (including identity-bearing `skoid`/`sktid`/`sip`/`si` and free-form `rsc*`) removed and marked by `&REDACTED`; `hlx snapshot export` sanitizes URL metadata in the exported database while leaving the source cache untouched. Log and issue text returned by the CLI and MCP tools (`azdo_log`, `azdo_search_log`, `azdo_timeline` issue text including file/evidence deliveries, `azdo_search_timeline`, `azdo_build_analysis` failure text, `azdo_helix_jobs` messages and failed work items, `azdo_evidence_plan` `helixFailures[].details`, `helix_logs`, `helix_search` console and uploaded-file content, and `hlx_read_evidence` text mode) has the SAS `sig` value replaced with `REDACTED`, leaving the rest of the URL and other parameters intact; search tools redact before matching. `helix_ci_guide` tells agents to reach monitor failures by Helix job ID + work item (`helix_logs`) or evidence-plan `suggestedFetches`, and never to pass monitor `Console:` URLs to `helix_download`, curl, or a browser. Referenced artifact bytes/logs, the local cache, downloaded files (`helix_download`, `azdo_download_artifacts`, `azdo_download_test_attachments`, console-log downloads), and `hlx_read_evidence` base64 reads are preserved byte-for-byte and are not content-scanned. On Unix, cache/snapshot directories are `0700` and database/artifact files are `0600`.
+- **Residual risk:** The upstream monitor still emits signed URLs (being raised with the arcade monitor owners), so anyone reading the raw AzDO log directly (web UI, other tools, `azdo_download_*`) still sees them. The live cache, downloaded files, snapshot artifact bytes, and existing transcripts or previously exported snapshots are not rewritten and may contain signed URLs until they expire. Text redaction targets SAS `sig` values only, not arbitrary secrets in logs; artifact bytes in snapshots may themselves contain sensitive content.
+- **Recommendation:** Treat the cache, download locations, and older snapshots as sensitive and re-export snapshots. Follow monitor failures by job ID + work item instead of signed URLs; pursue an upstream monitor change to stop emitting signed links.
 
 ---
 
