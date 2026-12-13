@@ -512,15 +512,18 @@ public class CiKnowledgeServiceTests
     }
 
     [Fact]
-    public void GetGuide_Runtime_DoesNotTreatAzdoEvidenceAsBuildAnalysisMatches()
+    public void GetGuide_Runtime_DoesNotTreatAzdoEvidenceAsBuildInsightsMatches()
     {
         var guide = CiKnowledgeService.GetGuide("runtime");
 
-        Assert.Contains("current GitHub Build Analysis check", guide);
-        Assert.Contains("Correlate reported matches to the AzDO build", guide);
+        Assert.Contains("current GitHub Build Insights check", guide);
+        Assert.Contains("select the `Build Insights` check run (app `build-insights`", guide);
+        Assert.Contains("read its HTML report in `output.text` (`output.summary` may be empty)", guide);
+        Assert.Contains("Correlate reported matches to the specific AzDO build ID", guide);
         Assert.Contains("in-progress check may already include matches for completed pipelines", guide);
         Assert.Contains("no match for an unanalyzed build means unknown, not zero matches", guide);
-        Assert.Contains("`knownIssues=[]` and `unmatchedFailures` are not Build Analysis classifications", guide);
+        Assert.Contains("expect `azdo_build_analysis` `knownIssues` to be empty for them", guide);
+        Assert.Contains("`knownIssues=[]` and `unmatchedFailures` are not Build Insights classifications", guide);
     }
 
     [Fact]
@@ -530,7 +533,7 @@ public class CiKnowledgeServiceTests
 
         Assert.Contains("Check the queue monitor before calling an in-progress build green", guide);
         Assert.Contains("upload terminal work-item test results while its task is running", guide);
-        Assert.Contains("not Build Analysis or Build Insights KBE matches", guide);
+        Assert.Contains("not Build Insights KBE matches", guide);
         Assert.Contains("monitor evidence can miss test-result-only failures", guide);
     }
 
@@ -544,8 +547,8 @@ public class CiKnowledgeServiceTests
         Assert.Contains("azdo_test_runs", guide);
         Assert.Contains("Check the queue monitor before calling an in-progress build green", guide);
         Assert.Contains("Terminal work-item test results can also appear in `azdo_test_runs` + `azdo_test_results`", guide);
-        Assert.Contains("not Build Analysis or Build Insights KBE matches", guide);
-        Assert.Contains("current GitHub Build Analysis check", guide);
+        Assert.Contains("not Build Insights KBE matches", guide);
+        Assert.Contains("current GitHub Build Insights check", guide);
         Assert.Contains("no match for an unanalyzed build means unknown, not zero matches", guide);
     }
 
@@ -585,9 +588,9 @@ public class CiKnowledgeServiceTests
         var guide = CiKnowledgeService.GetGuide(repo);
         Assert.Contains("Recommended Investigation Order", guide);
         Assert.Contains("Check the queue monitor before calling an in-progress build green", guide);
-        Assert.Contains("not Build Analysis or Build Insights KBE matches", guide);
-        Assert.Contains("current GitHub Build Analysis check", guide);
-        Assert.Contains("`knownIssues=[]` and `unmatchedFailures` are not Build Analysis classifications", guide);
+        Assert.Contains("not Build Insights KBE matches", guide);
+        Assert.Contains("current GitHub Build Insights check", guide);
+        Assert.Contains("`knownIssues=[]` and `unmatchedFailures` are not Build Insights classifications", guide);
         Assert.Contains("no match for an unanalyzed build means unknown, not zero matches", guide);
     }
 
@@ -676,15 +679,18 @@ public class CiKnowledgeServiceTests
     }
 
     [Fact]
-    public void GetOverview_DoesNotTreatAzdoEvidenceAsBuildAnalysisMatches()
+    public void GetOverview_DoesNotTreatAzdoEvidenceAsBuildInsightsMatches()
     {
         var overview = CiKnowledgeService.GetOverview();
 
-        Assert.Contains("current GitHub Build Analysis check", overview);
-        Assert.Contains("Correlate reported matches to the AzDO build", overview);
+        Assert.Contains("current GitHub Build Insights check", overview);
+        Assert.Contains("select the `Build Insights` check run (app `build-insights`", overview);
+        Assert.Contains("read its HTML report in `output.text` (`output.summary` may be empty)", overview);
+        Assert.Contains("Correlate reported matches to the specific AzDO build ID", overview);
         Assert.Contains("in-progress check may already include matches for completed pipelines", overview);
         Assert.Contains("no match for an unanalyzed build means unknown, not zero matches", overview);
-        Assert.Contains("`knownIssues=[]` and `unmatchedFailures` are not Build Analysis classifications", overview);
+        Assert.Contains("expect `azdo_build_analysis` `knownIssues` to be empty for them", overview);
+        Assert.Contains("`knownIssues=[]` and `unmatchedFailures` are not Build Insights classifications", overview);
     }
 
     [Fact]
@@ -694,7 +700,7 @@ public class CiKnowledgeServiceTests
 
         Assert.Contains("Check the queue monitor before calling an in-progress build green", overview);
         Assert.Contains("can stream failed work-item warnings to AzDO timeline issues and upload terminal work-item test results while its task is running", overview);
-        Assert.Contains("not Build Analysis or Build Insights KBE matches", overview);
+        Assert.Contains("not Build Insights KBE matches", overview);
         Assert.Contains("monitor evidence can miss test-result-only failures", overview);
     }
 

@@ -450,7 +450,7 @@ public sealed class AzdoMcpTools
     }
 
     [McpServerTool(Name = "azdo_build_analysis", Title = "AzDO Build Issue URL Evidence", ReadOnly = true, Idempotent = true, UseStructuredContent = true),
-     Description("Extract GitHub issue URLs from AzDO build tags/timeline, not Build Analysis KBE matches. knownIssues=[] and unmatchedFailures are not BA conclusions; use helix_ci_guide for authoritative check guidance.")]
+     Description("Extract GitHub issue URLs from AzDO build tags/timeline, not Build Insights KBE matches. Expect knownIssues to be empty even when Build Insights matched; read its GitHub check. unmatchedFailures are not Build Insights conclusions; see helix_ci_guide.")]
     public async Task<BuildAnalysisResult> BuildAnalysis(
         [Description("AzDO build ID as a JSON string (for example, '1438863') or full Azure DevOps build URL; not a Helix job ID")] string buildIdOrUrl)
     {

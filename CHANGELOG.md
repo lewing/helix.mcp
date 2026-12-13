@@ -8,6 +8,14 @@ For releases prior to v0.7.6, see the [GitHub Releases page](https://github.com/
 
 ## [Unreleased]
 
+### Changed
+
+- `helix_ci_guide` now directs agents to the GitHub **Build Insights** check (which replaced the
+  retired Build Analysis check) for known-issue matches, including where its report lives
+  (`output.text`). The `azdo_build_analysis` tool keeps its name; its description now says to
+  expect `knownIssues` to be empty for Build Insights matches, which are not recorded as AzDO
+  build tags or timeline issues.
+
 ## [0.13.0] - 2026-10-28
 
 ### Breaking changes

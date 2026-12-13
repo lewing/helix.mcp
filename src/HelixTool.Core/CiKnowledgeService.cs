@@ -53,8 +53,8 @@ public sealed record CiRepoProfile
 /// </summary>
 public sealed class CiKnowledgeService
 {
-    private const string MonitorGuidance = "- **Check the queue monitor before calling an in-progress build green.** When enabled, Monitor Helix Jobs can stream failed work-item warnings to AzDO timeline issues and upload terminal work-item test results while its task is running. These are provisional failure evidence, not Build Analysis or Build Insights KBE matches; monitor evidence can miss test-result-only failures. Monitor `Console:` links are signed URLs; hlx redacts their `sig` value in returned log and issue text. To read a failed work item's console, call `helix_logs(jobId, workItem)` with the job GUID and work-item name from the monitor warning, or follow `azdo_evidence_plan` `suggestedFetches`. Never pass monitor `Console:` URLs to `helix_download(url=...)`, curl, or a browser tool; that copies a signed credential into the session.";
-    private const string BuildAnalysisGuidance = "- **Read the current GitHub Build Analysis check for KBE matches.** Correlate reported matches to the AzDO build; an in-progress check may already include matches for completed pipelines, but no match for an unanalyzed build means unknown, not zero matches. `azdo_build_analysis` only extracts issue URLs from tags/timeline; `knownIssues=[]` and `unmatchedFailures` are not Build Analysis classifications.";
+    private const string MonitorGuidance = "- **Check the queue monitor before calling an in-progress build green.** When enabled, Monitor Helix Jobs can stream failed work-item warnings to AzDO timeline issues and upload terminal work-item test results while its task is running. These are provisional failure evidence, not Build Insights KBE matches; monitor evidence can miss test-result-only failures. Monitor `Console:` links are signed URLs; hlx redacts their `sig` value in returned log and issue text. To read a failed work item's console, call `helix_logs(jobId, workItem)` with the job GUID and work-item name from the monitor warning, or follow `azdo_evidence_plan` `suggestedFetches`. Never pass monitor `Console:` URLs to `helix_download(url=...)`, curl, or a browser tool; that copies a signed credential into the session.";
+    private const string BuildInsightsGuidance = "- **Read the current GitHub Build Insights check for KBE matches.** It replaces the retired Build Analysis check: select the `Build Insights` check run (app `build-insights`; portal https://build-insights.dot.net/) and read its HTML report in `output.text` (`output.summary` may be empty); GitHub issue links under sections such as \"Known Infrastructure Errors\" or \"Known test errors\" are matches. Correlate reported matches to the specific AzDO build ID; an in-progress check may already include matches for completed pipelines, but no match for an unanalyzed build means unknown, not zero matches. Build Insights does not record its matches as AzDO build tags or timeline issues, so expect `azdo_build_analysis` `knownIssues` to be empty for them; that tool only extracts issue URLs from tags/timeline, and `knownIssues=[]` and `unmatchedFailures` are not Build Insights classifications.";
 
     private static readonly Dictionary<string, CiRepoProfile> s_profiles = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -768,7 +768,7 @@ public sealed class CiKnowledgeService
         lines.Add("- **⚠️ macios and android are on devdiv, not dnceng-public** — authenticate first (`az login` or `AZDO_TOKEN`), and prefer full devdiv build URLs with `azdo_*` tools because bare build IDs default to dnceng-public.");
         lines.Add("- **failedTests comes from AzDO unanalyzedTests** — drill into `azdo_test_results` for exact failures, especially after results have been analyzed or triaged.");
         lines.Add(MonitorGuidance);
-        lines.Add(BuildAnalysisGuidance);
+        lines.Add(BuildInsightsGuidance);
         lines.Add("- **Pass `outcomes='Failed'` (default) to `azdo_test_results` to skip NotExecuted noise.** Use `outcomes='NotExecuted,Failed'` to also surface platform-conditional skips that cause total≠passed discrepancies in run summaries.");
         lines.Add("");
         lines.Add("## Three-Layer Diagnostic Model");
@@ -849,7 +849,7 @@ public sealed class CiKnowledgeService
             lines.Add("- Console/build logs: use AzDO timeline/log tools rather than Helix tools.");
 
         lines.Add(MonitorGuidance);
-        lines.Add(BuildAnalysisGuidance);
+        lines.Add(BuildInsightsGuidance);
 
         // Known gotchas — these are CRITICAL
         if (profile.KnownGotchas.Length > 0)
@@ -947,7 +947,7 @@ public sealed class CiKnowledgeService
             Terminal work-item test results can also appear in `azdo_test_runs` + `azdo_test_results` while the monitor is running.
             For dotnet/runtime CoreCLR merged runtime-test legs, a Helix work item can be marked passed even when the runner exits 100 for inner test failures; use `azdo_test_results` before concluding the tests are clean.
             {MonitorGuidance}
-            {BuildAnalysisGuidance}
+            {BuildInsightsGuidance}
 
             ## Failure Classification
             Given a failed Helix work item's exit code and console log, classify:
