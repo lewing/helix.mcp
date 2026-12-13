@@ -945,7 +945,7 @@ public class AzdoService
 
     /// <summary>
     /// Extract GitHub issue URLs from AzDO build tags and timeline issue messages.
-    /// These are not authoritative Build Analysis KBE matches or unmatched failure classifications.
+    /// These are not authoritative Build Insights KBE matches or unmatched failure classifications.
     /// </summary>
     public async Task<BuildAnalysisResult> GetBuildAnalysisAsync(string buildIdOrUrl, CancellationToken ct = default)
     {

@@ -18,23 +18,24 @@ public class AzdoBuildAnalysisTests
     }
 
     [Fact]
-    public void ToolAndResultDescriptions_DistinguishAzdoEvidenceFromBuildAnalysisMatches()
+    public void ToolAndResultDescriptions_DistinguishAzdoEvidenceFromBuildInsightsMatches()
     {
         var toolDescription = Attribute.GetCustomAttribute(
             typeof(AzdoMcpTools).GetMethod(nameof(AzdoMcpTools.BuildAnalysis))!,
             typeof(DescriptionAttribute)) as DescriptionAttribute;
-        Assert.Contains("not Build Analysis KBE matches", toolDescription!.Description);
-        Assert.Contains("knownIssues=[] and unmatchedFailures are not BA conclusions", toolDescription.Description);
+        Assert.Contains("not Build Insights KBE matches", toolDescription!.Description);
+        Assert.Contains("Expect knownIssues to be empty even when Build Insights matched", toolDescription.Description);
+        Assert.Contains("unmatchedFailures are not Build Insights conclusions", toolDescription.Description);
         Assert.Contains("helix_ci_guide", toolDescription.Description);
         Assert.True(toolDescription.Description.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 35);
 
         var knownIssuesDescription = typeof(BuildAnalysisResult).GetProperty(nameof(BuildAnalysisResult.KnownIssues))!
             .GetCustomAttributes(typeof(DescriptionAttribute), false).Cast<DescriptionAttribute>().Single();
-        Assert.Contains("An empty list does not mean Build Analysis found no matches", knownIssuesDescription.Description);
+        Assert.Contains("Build Insights does not record its matches here, so an empty list does not mean Build Insights found no matches", knownIssuesDescription.Description);
 
         var unmatchedDescription = typeof(BuildAnalysisResult).GetProperty(nameof(BuildAnalysisResult.UnmatchedFailures))!
             .GetCustomAttributes(typeof(DescriptionAttribute), false).Cast<DescriptionAttribute>().Single();
-        Assert.Contains("not failures classified as unmatched by Build Analysis", unmatchedDescription.Description);
+        Assert.Contains("not failures classified as unmatched by Build Insights", unmatchedDescription.Description);
     }
 
     private void SetupBuild(AzdoBuild build, int buildId = 42,

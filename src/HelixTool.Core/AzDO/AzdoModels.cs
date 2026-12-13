@@ -658,19 +658,19 @@ public sealed class CrossStepSearchResult
     [JsonPropertyName("steps")] public List<StepSearchResult> Steps { get; init; } = [];
 }
 
-/// <summary>GitHub issue URL evidence extracted from AzDO build tags and timeline issues, not Build Analysis match results.</summary>
+/// <summary>GitHub issue URL evidence extracted from AzDO build tags and timeline issues, not Build Insights match results.</summary>
 public sealed record BuildAnalysisResult
 {
     [JsonPropertyName("buildId")] public string BuildId { get; init; } = "";
     [JsonPropertyName("buildResult")] public string? BuildResult { get; init; }
     [JsonPropertyName("knownIssues")]
-    [Description("GitHub issue URLs found in build tags or timeline issue messages; not Build Analysis matched KBEs. An empty list does not mean Build Analysis found no matches.")]
+    [Description("GitHub issue URLs found in build tags or timeline issue messages; not Build Insights matched KBEs. Build Insights does not record its matches here, so an empty list does not mean Build Insights found no matches.")]
     public List<KnownIssueMatch> KnownIssues { get; init; } = [];
     [JsonPropertyName("unmatchedFailures")]
-    [Description("Error messages without a GitHub issue URL on non-succeeded timeline records; not failures classified as unmatched by Build Analysis.")]
+    [Description("Error messages without a GitHub issue URL on non-succeeded timeline records; not failures classified as unmatched by Build Insights.")]
     public List<string> UnmatchedFailures { get; init; } = [];
     [JsonPropertyName("analysisSource")]
-    [Description("AzDO evidence sources containing GitHub issue URLs (build tags and/or timeline issues); null means no such URLs were found, not that Build Analysis found no matches.")]
+    [Description("AzDO evidence sources containing GitHub issue URLs (build tags and/or timeline issues); null means no such URLs were found, not that Build Insights found no matches.")]
     public string? AnalysisSource { get; init; }
     [JsonPropertyName("truncated")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -680,7 +680,7 @@ public sealed record BuildAnalysisResult
     public string? Note { get; init; }
 }
 
-/// <summary>A GitHub issue URL found in an AzDO build tag or timeline issue message; not a confirmed Build Analysis match.</summary>
+/// <summary>A GitHub issue URL found in an AzDO build tag or timeline issue message; not a confirmed Build Insights match.</summary>
 public sealed record KnownIssueMatch
 {
     [JsonPropertyName("issueNumber")] public int IssueNumber { get; init; }
@@ -688,6 +688,6 @@ public sealed record KnownIssueMatch
     [JsonPropertyName("issueUrl")] public string IssueUrl { get; init; } = "";
     [JsonPropertyName("issueTitle")] public string? IssueTitle { get; init; }
     [JsonPropertyName("matchedFailures")]
-    [Description("Timeline record names (or issue messages when unnamed) associated with messages containing this GitHub issue URL; not verified Build Analysis failure matches.")]
+    [Description("Timeline record names (or issue messages when unnamed) associated with messages containing this GitHub issue URL; not verified Build Insights failure matches.")]
     public List<string> MatchedFailures { get; init; } = [];
 }
