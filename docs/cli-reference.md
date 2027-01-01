@@ -76,6 +76,11 @@ Download work item files to a temp directory, or download a file by direct blob 
 - **`sig`** is replaced with `sig=REDACTED`; every other parameter is removed. If anything was removed, `&REDACTED` is appended; if no field is kept, the query is just `?REDACTED`.
 - Keys are matched case-sensitively after URL-decoding, kept values are re-encoded, and userinfo and fragments are stripped.
 
+`--pattern` matches file names case-insensitively, including any uploaded directory prefix.
+Use `*` for zero or more characters or `?` for one character; a pattern without either
+wildcard is a substring match. If no files match, the command exits `1` and prints `[]`
+to stdout in JSON mode or a diagnostic to stderr in text mode.
+
 ```text
 in:  https://helix.blob.core.windows.net/logs/console.log?sv=2021-08-06&se=2026-12-01T00%3A00%3A00Z&sr=b&sp=r&skoid=abc&sig=AbC%2B123
 out: https://helix.blob.core.windows.net/logs/console.log?sv=2021-08-06&se=2026-12-01T00%3A00%3A00Z&sr=b&sp=r&sig=REDACTED&REDACTED
@@ -88,7 +93,7 @@ hlx download --url "https://helix.dot.net/..."
 
 ### `hlx find-files <jobId> [--pattern PAT] [--max-items N]`
 
-Search across work items for files matching a glob pattern.
+Search across work items using the same file-name patterns as `hlx download`.
 
 ```bash
 hlx find-files 02d8bd09 --pattern "*.binlog"

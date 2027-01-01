@@ -1018,7 +1018,7 @@ public sealed partial class AzdoBuildCollector
         foreach (var file in files)
         {
             var selected = policy.DownloadHelixFiles is not null &&
-                StringHelpers.MatchesPattern(file.Name, policy.DownloadHelixFiles);
+                HelixService.MatchesPattern(file.Name, policy.DownloadHelixFiles);
             var attemptId = $"helix.file-download:{jobId}:{workItem}:{file.Name}";
             var resource = Resource(("jobId", jobId), ("workItem", workItem), ("fileName", file.Name));
             var cacheKey = HelixFileKey(jobId, workItem, file.Name);

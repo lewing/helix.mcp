@@ -719,6 +719,8 @@ public class DownloadPatternTests : IDisposable
     [InlineData("*.trx", new[] { "results.trx" }, new[] { "build.binlog", "output.txt" })]
     [InlineData("*", new[] { "a.txt", "b.binlog", "c.trx" }, new string[0])]
     [InlineData("build", new[] { "build.binlog", "rebuild.log" }, new[] { "output.txt" })]
+    [InlineData("*Perf_Matrix3x2-report-full.json", new[] { "BenchmarkDotNet.Artifacts/results/System.Numerics.Tests.Perf_Matrix3x2-report-full.json" }, new[] { "Perf_Matrix3x2-report-full.json.bak" })]
+    [InlineData("*Matrix?x2*", new[] { "Perf_Matrix3x2-report.json" }, new[] { "Perf_Matrix33x2-report.json", "Perf_Matrixx2-report.json" })]
     public async Task DownloadFilesAsync_PatternFiltering_MatchesCorrectFiles(
         string pattern, string[] expectedMatches, string[] expectedNonMatches)
     {

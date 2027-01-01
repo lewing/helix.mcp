@@ -8,6 +8,12 @@ For releases prior to v0.7.6, see the [GitHub Releases page](https://github.com/
 
 ## [Unreleased]
 
+### Fixed
+
+- Helix file filters accept suffix, infix, and single-character globs (for example,
+  `*Perf_Matrix3x2-report-full.json`). `hlx download` now exits `1` when no files match,
+  retaining `[]` as its JSON output for that case (#175).
+
 ## [0.14.1] - 2026-12-13
 
 ### Changed
