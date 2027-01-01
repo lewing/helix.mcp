@@ -663,6 +663,7 @@ public class Commands
         var paths = await Svc.DownloadFilesAsync(jobId, workItem, pattern);
         if (paths.Count == 0)
         {
+            Environment.ExitCode = 1;
             if (json)
                 Console.WriteLine(JsonSerializer.Serialize(Array.Empty<string>(), s_jsonOptions));
             else

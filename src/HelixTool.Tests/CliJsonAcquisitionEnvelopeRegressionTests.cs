@@ -145,6 +145,34 @@ public sealed class CliJsonAcquisitionEnvelopeRegressionTests
         AssertJsonFailureEnvelope(commandName, stdout, exitCode, "helix", operation);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HelixDownload_NoMatchingFiles_ExitsOne(bool json)
+    {
+        var api = Substitute.For<IHelixApiClient>();
+        api.ListWorkItemFilesAsync(WorkItem, JobId, Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<IWorkItemFile>());
+        using var httpClient = new HttpClient();
+        var service = new HelixService(api, httpClient);
+        var credentialStore = Substitute.For<ICredentialStore>();
+        var commands = new global::Commands(
+            new Lazy<HelixService>(() => service),
+            credentialStore,
+            new ChainedHelixTokenAccessor(credentialStore));
+
+        var (stdout, stderr, exitCode, thrown) = await CaptureConsoleAsync(
+            () => commands.Download(JobId, WorkItem, pattern: "*report.json", json: json),
+            json ? ["--json"] : []);
+
+        Assert.Null(thrown);
+        Assert.Equal(1, exitCode);
+        if (json)
+            Assert.Equal("[]", stdout.Trim());
+        else
+            Assert.Contains("No files matching '*report.json' found.", stderr);
+    }
+
     private static HlxAcquisitionException CommandException(string provider, string operation) =>
         AcquisitionAssertions.Exception(
             AcquisitionErrorKind.TransportError,

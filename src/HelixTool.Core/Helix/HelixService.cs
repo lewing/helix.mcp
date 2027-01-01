@@ -2,6 +2,7 @@ using System.Xml;
 using System.Xml.Linq;
 using HelixTool.Core.Acquisition;
 using HelixTool.Core.Cache;
+using HelixTool.Core.Text;
 using Microsoft.DotNet.Helix.Client;
 
 namespace HelixTool.Core.Helix;
@@ -418,7 +419,7 @@ public class HelixService
 
         if (matching.Count == 0)
         {
-            if (!HasGlobWildcard(pattern))
+            if (!HlxNameGlob.HasWildcard(pattern))
             {
                 await using var missingProbe = await ClassifyHelixApiAsync(
                     () => _api.GetFileAsync(pattern, workItem, id, cancellationToken),
@@ -460,9 +461,6 @@ public class HelixService
 
         return paths;
     }
-
-    private static bool HasGlobWildcard(string pattern)
-        => pattern.IndexOfAny(['*', '?', '[']) >= 0;
 
     private const int MaxDownloadRedirects = 5;
 
@@ -1198,6 +1196,7 @@ public class HelixService
         return results;
     }
 
+    /// <summary>Match Helix names using case-insensitive globs or, without wildcards, substrings.</summary>
     public static bool MatchesPattern(string name, string pattern) =>
-        StringHelpers.MatchesPattern(name, pattern);
+        pattern.Length == 0 || HlxNameGlob.IsMatch(name, pattern);
 }
